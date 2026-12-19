@@ -32,7 +32,15 @@ jobs:
         run: cargo clippy --all-targets --all-features
 
       - name: Test
-        run: cargo test --workspace
+        run: |
+          PG_BIN="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$PG_BIN" ] || [ ! -x "$PG_BIN/initdb" ]; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql
+            PG_BIN="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          export PHAI_TEST_PG_BIN="$PG_BIN"
+          cargo test --workspace --features phai-core/test-support
 
   audit:
     name: Security Audit
