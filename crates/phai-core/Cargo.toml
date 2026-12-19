@@ -14,6 +14,7 @@ base64.workspace = true
 chacha20poly1305.workspace = true
 chrono.workspace = true
 csv.workspace = true
+deadpool-postgres = "0.14"
 deunicode.workspace = true
 dirs.workspace = true
 hex.workspace = true
@@ -22,7 +23,8 @@ nucleo.workspace = true
 reqwest.workspace = true
 rig-core.workspace = true
 rusqlite.workspace = true
-rust_decimal.workspace = true
+rust_decimal = { workspace = true, features = ["db-tokio-postgres"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -30,8 +32,11 @@ serde_yaml.workspace = true
 sha2.workspace = true
 stop-words.workspace = true
 tokio.workspace = true
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1"] }
+tokio-postgres-rustls = "0.13"
 toml.workspace = true
 uuid.workspace = true
+webpki-roots = "1"
 yup-oauth2.workspace = true
 zeroize.workspace = true
 
