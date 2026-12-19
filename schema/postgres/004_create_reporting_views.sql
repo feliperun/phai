@@ -12,6 +12,8 @@ SELECT
 FROM transactions
 GROUP BY 1, 2, 3;
 
+DROP VIEW IF EXISTS v_cashflow;
+
 CREATE OR REPLACE VIEW v_cashflow AS
 SELECT
   to_char(transaction_date, 'YYYY-MM') AS month_ref,
