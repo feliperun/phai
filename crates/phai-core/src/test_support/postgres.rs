@@ -69,8 +69,7 @@ impl PostgresCluster {
         cluster.run_initdb()?;
         cluster.start_postmaster(&log_path)?;
         cluster.create_database()?;
-        cluster.url =
-            format!("postgres://postgres@127.0.0.1:{}/{database}", cluster.port);
+        cluster.url = format!("postgres://postgres@127.0.0.1:{}/{database}", cluster.port);
         Ok(cluster)
     }
 
@@ -191,9 +190,7 @@ impl PostgresCluster {
             .arg("start")
             .env("LC_ALL", "C")
             .output()
-            .with_context(|| {
-                format!("failed to run pg_ctl from {}", self.bindir.display())
-            })?;
+            .with_context(|| format!("failed to run pg_ctl from {}", self.bindir.display()))?;
         if !output.status.success() {
             let log = std::fs::read_to_string(log_path).unwrap_or_default();
             return Err(anyhow!(
@@ -223,9 +220,7 @@ impl PostgresCluster {
             .arg(format!("CREATE DATABASE \"{}\"", self.database))
             .env("LC_ALL", "C")
             .output()
-            .with_context(|| {
-                format!("failed to run psql from {}", self.bindir.display())
-            })?;
+            .with_context(|| format!("failed to run psql from {}", self.bindir.display()))?;
         if !output.status.success() {
             return Err(anyhow!(
                 "failed to create database {} ({}) on port {}:\nstdout: {}\nstderr: {}",

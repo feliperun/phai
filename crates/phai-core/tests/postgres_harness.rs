@@ -77,9 +77,7 @@ async fn postgres_harness_starts_cluster_and_serves_fresh_database() {
     assert!(cluster.port() != 0);
     assert_eq!(cluster.database(), DEFAULT_DATABASE);
     assert!(
-        cluster
-            .url()
-            .starts_with("postgres://postgres@127.0.0.1:"),
+        cluster.url().starts_with("postgres://postgres@127.0.0.1:"),
         "unexpected connection URL: {}",
         cluster.url()
     );
@@ -113,7 +111,10 @@ fn postgres_harness_drop_stops_cluster_and_removes_dir() {
     let data_dir = cluster.data_dir().to_path_buf();
     let port = cluster.port();
     let pid = read_postmaster_pid(&data_dir);
-    assert!(pid_alive(pid), "postgres process should be alive before drop");
+    assert!(
+        pid_alive(pid),
+        "postgres process should be alive before drop"
+    );
 
     cluster.stop();
 
@@ -137,8 +138,7 @@ fn postgres_harness_drop_stops_cluster_and_removes_dir() {
 
 #[test]
 fn postgres_harness_drop_stops_cluster_on_panic() {
-    let captured: Arc<Mutex<Option<(std::path::PathBuf, u16, u32)>>> =
-        Arc::new(Mutex::new(None));
+    let captured: Arc<Mutex<Option<(std::path::PathBuf, u16, u32)>>> = Arc::new(Mutex::new(None));
     let captured_in = Arc::clone(&captured);
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -146,7 +146,10 @@ fn postgres_harness_drop_stops_cluster_on_panic() {
         let data_dir = cluster.data_dir().to_path_buf();
         let port = cluster.port();
         let pid = read_postmaster_pid(&data_dir);
-        assert!(pid_alive(pid), "postgres process should be alive before panic");
+        assert!(
+            pid_alive(pid),
+            "postgres process should be alive before panic"
+        );
         *captured_in.lock().unwrap() = Some((data_dir, port, pid));
         panic!("intentional panic to verify the cluster guard drops cleanly");
     }));
