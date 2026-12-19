@@ -54,3 +54,8 @@ wiremock = "0.6"
 name = "postgres_store"
 path = "tests/postgres_store.rs"
 required-features = ["test-support"]
+
+[[test]]
+name = "postgres_migrations"
+path = "tests/postgres_migrations.rs"
+required-features = ["test-support"]

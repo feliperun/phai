@@ -354,7 +354,7 @@ const BIGQUERY_MIGRATIONS: [Migration; 43] = [
     ),
 ];
 
-const POSTGRES_MIGRATIONS: [Migration; 40] = [
+const POSTGRES_MIGRATIONS: [Migration; 43] = [
     (
         "001_initial",
         include_str!("../../../schema/postgres/001_initial.sql"),
@@ -515,6 +515,18 @@ const POSTGRES_MIGRATIONS: [Migration; 40] = [
         "040_transaction_tier",
         include_str!("../../../schema/postgres/040_transaction_tier.sql"),
     ),
+    (
+        "041_plan_scenario",
+        include_str!("../../../schema/postgres/041_plan_scenario.sql"),
+    ),
+    (
+        "042_reportable_installment_posted_dedup",
+        include_str!("../../../schema/postgres/042_reportable_installment_posted_dedup.sql"),
+    ),
+    (
+        "043_reportable_ofx_day_shift",
+        include_str!("../../../schema/postgres/043_reportable_ofx_day_shift.sql"),
+    ),
 ];
 
 fn backend_migrations(backend: BackendKind) -> &'static [Migration] {
@@ -560,7 +572,7 @@ pub async fn run_migrations(store: &dyn FinanceStore, config: &AppConfig) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::{BIGQUERY_MIGRATIONS, SQLITE_MIGRATIONS};
+    use super::{BIGQUERY_MIGRATIONS, POSTGRES_MIGRATIONS, SQLITE_MIGRATIONS};
     use rusqlite::Connection;
 
     #[test]
@@ -627,6 +639,9 @@ mod tests {
             .iter()
             .any(|(version, _)| *version == "041_plan_scenario"));
         assert!(BIGQUERY_MIGRATIONS
+            .iter()
+            .any(|(version, _)| *version == "041_plan_scenario"));
+        assert!(POSTGRES_MIGRATIONS
             .iter()
             .any(|(version, _)| *version == "041_plan_scenario"));
     }
