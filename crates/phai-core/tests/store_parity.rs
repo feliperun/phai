@@ -16,6 +16,7 @@ use phai_core::storage::{validate_table_name, FinanceStore};
 use phai_core::test_support::postgres::PostgresCluster;
 use rust_decimal::Decimal;
 use serde_json::json;
+use serial_test::serial;
 use std::fs;
 use std::path::PathBuf;
 
@@ -743,12 +744,19 @@ async fn parity_plan_scenarios_and_changes(store: &dyn FinanceStore) {
     s2.idempotency_key = "scenario-2-key".to_string();
     s2.created_at = ts(1, 2, 9);
     s2.updated_at = ts(1, 2, 9);
+    let mut s3 = s1.clone();
+    s3.scenario_id = "scenario-3".to_string();
+    s3.name = "Cenário 3".to_string();
+    s3.status = "arquivado".to_string();
+    s3.idempotency_key = "scenario-3-key".to_string();
+    s3.created_at = ts(1, 1, 9) + chrono::Duration::milliseconds(500);
+    s3.updated_at = ts(1, 1, 9) + chrono::Duration::milliseconds(500);
     assert_eq!(
         store
-            .upsert_plan_scenarios(&[s1.clone(), s2.clone()])
+            .upsert_plan_scenarios(&[s1.clone(), s2.clone(), s3.clone()])
             .await
             .unwrap(),
-        2
+        3
     );
 
     let all = store.list_plan_scenarios(None).await.unwrap();
@@ -756,7 +764,7 @@ async fn parity_plan_scenarios_and_changes(store: &dyn FinanceStore) {
         all.iter()
             .map(|row| row.scenario_id.as_str())
             .collect::<Vec<_>>(),
-        vec!["scenario-2", "scenario-1"]
+        vec!["scenario-2", "scenario-3", "scenario-1"]
     );
     let active = store.list_plan_scenarios(Some("ativo")).await.unwrap();
     assert_eq!(active.len(), 1);
@@ -912,6 +920,7 @@ async fn store_parity_transactions_upsert_and_dedup_local() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn store_parity_transactions_upsert_and_dedup_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_transactions_upsert_and_dedup(&store).await;
@@ -924,6 +933,7 @@ async fn store_parity_snapshots_local() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn store_parity_snapshots_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_snapshots(&store).await;
@@ -936,6 +946,7 @@ async fn store_parity_rules_local() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn store_parity_rules_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_rules(&store).await;
@@ -948,6 +959,7 @@ async fn store_parity_categories_local() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn store_parity_categories_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_categories(&store).await;
@@ -960,6 +972,7 @@ async fn store_parity_forecasts_and_templates_local() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn store_parity_forecasts_and_templates_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_forecasts_and_templates(&store).await;
@@ -972,6 +985,7 @@ async fn store_parity_plan_scenarios_and_changes_local() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn store_parity_plan_scenarios_and_changes_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_plan_scenarios_and_changes(&store).await;
@@ -984,6 +998,7 @@ async fn store_parity_migrations_bookkeeping_local() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn store_parity_migrations_bookkeeping_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_migrations_bookkeeping(&store).await;

@@ -72,6 +72,23 @@ impl PostgresStore {
             .await
             .context("Falha ao obter conexão Postgres")
     }
+
+    async fn resolve_split_line_target(&self, transaction_id: &str) -> Result<Option<String>> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "
+                SELECT parent_transaction_id
+                FROM transaction_split_lines
+                WHERE split_line_id = $1
+                  AND status IN ('active', 'confirmed')
+                LIMIT 1
+                ",
+                &[&transaction_id],
+            )
+            .await?;
+        Ok(row.map(|row| row.try_get::<_, String>(0)).transpose()?)
+    }
 }
 
 fn url_requests_tls(database_url: &str) -> bool {
@@ -83,10 +100,6 @@ fn url_requests_tls(database_url: &str) -> bool {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         key.eq_ignore_ascii_case("sslmode") && value.eq_ignore_ascii_case("require")
     })
-}
-
-fn split_bigquery_only_error() -> anyhow::Error {
-    anyhow!("transaction split/detailing is supported only on the BigQuery backend")
 }
 
 async fn table_exists(client: &tokio_postgres::Client, table: &str) -> Result<bool> {
@@ -337,6 +350,65 @@ fn plan_change_record_from_row(row: &Row) -> Result<PlanChangeRecord> {
         idempotency_key: row.try_get(15)?,
         created_at: row.try_get(16)?,
         updated_at: row.try_get(17)?,
+    })
+}
+
+fn split_record_from_row(row: &Row) -> Result<TransactionSplitRecord> {
+    Ok(TransactionSplitRecord {
+        split_id: row.try_get(0)?,
+        parent_transaction_id: row.try_get(1)?,
+        payload_hash: row.try_get(2)?,
+        status: row.try_get(3)?,
+        source: row.try_get(4)?,
+        notes: row.try_get(5)?,
+        actor_id: row.try_get(6)?,
+        idempotency_key: row.try_get(7)?,
+        created_at: row.try_get(8)?,
+        updated_at: row.try_get(9)?,
+        metadata_json: row.try_get(10)?,
+    })
+}
+
+fn split_line_record_from_row(row: &Row) -> Result<TransactionSplitLineRecord> {
+    Ok(TransactionSplitLineRecord {
+        split_line_id: row.try_get(0)?,
+        split_id: row.try_get(1)?,
+        parent_transaction_id: row.try_get(2)?,
+        line_index: row.try_get(3)?,
+        description: row.try_get(4)?,
+        amount: row.try_get(5)?,
+        category_id: row.try_get(6)?,
+        category_source: row.try_get(7)?,
+        context: row.try_get(8)?,
+        status: row.try_get(9)?,
+        actor_id: row.try_get(10)?,
+        idempotency_key: row.try_get(11)?,
+        metadata_json: row.try_get(12)?,
+        created_at: row.try_get(13)?,
+        updated_at: row.try_get(14)?,
+    })
+}
+
+fn receipt_item_record_from_row(row: &Row) -> Result<ReceiptItemRecord> {
+    Ok(ReceiptItemRecord {
+        receipt_item_id: row.try_get(0)?,
+        parent_transaction_id: row.try_get(1)?,
+        split_id: row.try_get(2)?,
+        split_line_id: row.try_get(3)?,
+        item_index: row.try_get(4)?,
+        description: row.try_get(5)?,
+        quantity: row.try_get(6)?,
+        unit: row.try_get(7)?,
+        unit_price: row.try_get(8)?,
+        total_price: row.try_get(9)?,
+        code: row.try_get(10)?,
+        store_name: row.try_get(11)?,
+        status: row.try_get(12)?,
+        actor_id: row.try_get(13)?,
+        idempotency_key: row.try_get(14)?,
+        created_at: row.try_get(15)?,
+        updated_at: row.try_get(16)?,
+        metadata_json: row.try_get(17)?,
     })
 }
 
@@ -901,7 +973,7 @@ impl FinanceStore for PostgresStore {
                 FROM forecast_template
                 WHERE ($1::text IS NULL OR kind = $1)
                   AND ($2::text IS NULL OR status = $2)
-                ORDER BY date_trunc('second', created_at) DESC, created_at ASC
+                ORDER BY created_at DESC
                 ",
                 &[&kind, &status],
             )
@@ -1058,7 +1130,7 @@ impl FinanceStore for PostgresStore {
                        metadata_json, actor_id, idempotency_key, created_at, updated_at
                 FROM plan_scenario
                 WHERE ($1::text IS NULL OR status = $1)
-                ORDER BY date_trunc('second', created_at) DESC, created_at ASC
+                ORDER BY created_at DESC
                 ",
                 &[&status],
             )
@@ -1272,11 +1344,184 @@ impl FinanceStore for PostgresStore {
 
     async fn apply_transaction_split(
         &self,
-        _split: &TransactionSplitRecord,
-        _lines: &[TransactionSplitLineRecord],
-        _items: &[ReceiptItemRecord],
+        split: &TransactionSplitRecord,
+        lines: &[TransactionSplitLineRecord],
+        items: &[ReceiptItemRecord],
     ) -> Result<()> {
-        Err(split_bigquery_only_error())
+        if lines.is_empty() {
+            return Err(anyhow!("Split precisa ter pelo menos uma linha"));
+        }
+
+        let mut client = self.client().await?;
+        let tx = client.transaction().await?;
+
+        tx.execute(
+            "
+            UPDATE transaction_splits
+            SET status = 'inactive', updated_at = CURRENT_TIMESTAMP
+            WHERE parent_transaction_id = $1
+              AND status = 'active'
+              AND split_id <> $2
+            ",
+            &[&split.parent_transaction_id, &split.split_id],
+        )
+        .await?;
+        tx.execute(
+            "
+            UPDATE transaction_split_lines
+            SET status = 'inactive', updated_at = CURRENT_TIMESTAMP
+            WHERE parent_transaction_id = $1
+              AND status = 'active'
+              AND split_id <> $2
+            ",
+            &[&split.parent_transaction_id, &split.split_id],
+        )
+        .await?;
+        tx.execute(
+            "
+            UPDATE receipt_items
+            SET status = 'inactive', updated_at = CURRENT_TIMESTAMP
+            WHERE parent_transaction_id = $1
+              AND status = 'active'
+              AND COALESCE(split_id, '') <> $2
+            ",
+            &[&split.parent_transaction_id, &split.split_id],
+        )
+        .await?;
+
+        tx.execute(
+            "
+            INSERT INTO transaction_splits (
+              split_id, parent_transaction_id, payload_hash, status, source, notes,
+              actor_id, idempotency_key, metadata_json, created_at, updated_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            ON CONFLICT (split_id) DO UPDATE SET
+              parent_transaction_id = EXCLUDED.parent_transaction_id,
+              payload_hash = EXCLUDED.payload_hash,
+              status = EXCLUDED.status,
+              source = EXCLUDED.source,
+              notes = EXCLUDED.notes,
+              actor_id = EXCLUDED.actor_id,
+              idempotency_key = EXCLUDED.idempotency_key,
+              metadata_json = EXCLUDED.metadata_json,
+              updated_at = EXCLUDED.updated_at
+            ",
+            &[
+                &split.split_id,
+                &split.parent_transaction_id,
+                &split.payload_hash,
+                &split.status,
+                &split.source,
+                &split.notes,
+                &split.actor_id,
+                &split.idempotency_key,
+                &split.metadata_json,
+                &split.created_at,
+                &split.updated_at,
+            ],
+        )
+        .await?;
+
+        for line in lines {
+            tx.execute(
+                "
+                INSERT INTO transaction_split_lines (
+                  split_line_id, split_id, parent_transaction_id, line_index,
+                  description, amount, category_id, category_source, context,
+                  status, actor_id, idempotency_key, metadata_json, created_at, updated_at
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                ON CONFLICT (split_line_id) DO UPDATE SET
+                  split_id = EXCLUDED.split_id,
+                  parent_transaction_id = EXCLUDED.parent_transaction_id,
+                  line_index = EXCLUDED.line_index,
+                  description = EXCLUDED.description,
+                  amount = EXCLUDED.amount,
+                  category_id = EXCLUDED.category_id,
+                  category_source = EXCLUDED.category_source,
+                  context = EXCLUDED.context,
+                  status = EXCLUDED.status,
+                  actor_id = EXCLUDED.actor_id,
+                  idempotency_key = EXCLUDED.idempotency_key,
+                  metadata_json = EXCLUDED.metadata_json,
+                  updated_at = EXCLUDED.updated_at
+                ",
+                &[
+                    &line.split_line_id,
+                    &line.split_id,
+                    &line.parent_transaction_id,
+                    &line.line_index,
+                    &line.description,
+                    &line.amount,
+                    &line.category_id,
+                    &line.category_source,
+                    &line.context,
+                    &line.status,
+                    &line.actor_id,
+                    &line.idempotency_key,
+                    &line.metadata_json,
+                    &line.created_at,
+                    &line.updated_at,
+                ],
+            )
+            .await?;
+        }
+
+        for item in items {
+            tx.execute(
+                "
+                INSERT INTO receipt_items (
+                  receipt_item_id, parent_transaction_id, split_id, split_line_id,
+                  item_index, description, quantity, unit, unit_price, total_price,
+                  code, store_name, status, actor_id, idempotency_key, metadata_json,
+                  created_at, updated_at
+                ) VALUES (
+                  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+                  $17, $18
+                )
+                ON CONFLICT (receipt_item_id) DO UPDATE SET
+                  parent_transaction_id = EXCLUDED.parent_transaction_id,
+                  split_id = EXCLUDED.split_id,
+                  split_line_id = EXCLUDED.split_line_id,
+                  item_index = EXCLUDED.item_index,
+                  description = EXCLUDED.description,
+                  quantity = EXCLUDED.quantity,
+                  unit = EXCLUDED.unit,
+                  unit_price = EXCLUDED.unit_price,
+                  total_price = EXCLUDED.total_price,
+                  code = EXCLUDED.code,
+                  store_name = EXCLUDED.store_name,
+                  status = EXCLUDED.status,
+                  actor_id = EXCLUDED.actor_id,
+                  idempotency_key = EXCLUDED.idempotency_key,
+                  metadata_json = EXCLUDED.metadata_json,
+                  updated_at = EXCLUDED.updated_at
+                ",
+                &[
+                    &item.receipt_item_id,
+                    &item.parent_transaction_id,
+                    &item.split_id,
+                    &item.split_line_id,
+                    &item.item_index,
+                    &item.description,
+                    &item.quantity,
+                    &item.unit,
+                    &item.unit_price,
+                    &item.total_price,
+                    &item.code,
+                    &item.store_name,
+                    &item.status,
+                    &item.actor_id,
+                    &item.idempotency_key,
+                    &item.metadata_json,
+                    &item.created_at,
+                    &item.updated_at,
+                ],
+            )
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn insert_audit_events(&self, rows: &[AuditEvent]) -> Result<usize> {
@@ -1342,6 +1587,41 @@ impl FinanceStore for PostgresStore {
     ) -> Result<()> {
         let client = self.client().await?;
         let now = Utc::now();
+        if self
+            .resolve_split_line_target(transaction_id)
+            .await?
+            .is_some()
+        {
+            let affected = client
+                .execute(
+                    "
+                    UPDATE transaction_split_lines
+                    SET category_id = COALESCE($1, category_id),
+                        category_source = COALESCE($2, category_source),
+                        context = COALESCE($3, context),
+                        actor_id = $4,
+                        idempotency_key = $5,
+                        updated_at = $6
+                    WHERE split_line_id = $7
+                      AND status IN ('active', 'confirmed')
+                    ",
+                    &[
+                        &category_id,
+                        &category_source,
+                        &classifier_trace,
+                        &actor_id,
+                        &idempotency_key,
+                        &now,
+                        &transaction_id,
+                    ],
+                )
+                .await?;
+            if affected == 0 {
+                return Err(anyhow!("Linha de split {transaction_id} não encontrada"));
+            }
+            return Ok(());
+        }
+
         let affected = client
             .execute(
                 "
@@ -1380,6 +1660,60 @@ impl FinanceStore for PostgresStore {
     ) -> Result<()> {
         let client = self.client().await?;
         let now = Utc::now();
+        if let Some(parent_id) = self.resolve_split_line_target(transaction_id).await? {
+            let line_context = patch.context.or(patch.classifier_trace);
+            let affected = client
+                .execute(
+                    "
+                    UPDATE transaction_split_lines
+                    SET description = COALESCE($1, description),
+                        context = COALESCE($2, context),
+                        actor_id = $3,
+                        idempotency_key = $4,
+                        updated_at = $5
+                    WHERE split_line_id = $6
+                      AND status IN ('active', 'confirmed')
+                    ",
+                    &[
+                        &patch.description,
+                        &line_context,
+                        &actor_id,
+                        &idempotency_key,
+                        &now,
+                        &transaction_id,
+                    ],
+                )
+                .await?;
+            if affected == 0 {
+                return Err(anyhow!("Linha de split {transaction_id} não encontrada"));
+            }
+
+            if patch.merchant_name.is_some() || patch.purpose.is_some() {
+                client
+                    .execute(
+                        "
+                        UPDATE transactions
+                        SET merchant_name = COALESCE($1, merchant_name),
+                            purpose = COALESCE($2, purpose),
+                            actor_id = $3,
+                            idempotency_key = $4,
+                            updated_at = $5
+                        WHERE transaction_id = $6
+                        ",
+                        &[
+                            &patch.merchant_name,
+                            &patch.purpose,
+                            &actor_id,
+                            &idempotency_key,
+                            &now,
+                            &parent_id,
+                        ],
+                    )
+                    .await?;
+            }
+            return Ok(());
+        }
+
         let affected = client
             .execute(
                 "
@@ -1698,31 +2032,259 @@ impl FinanceStore for PostgresStore {
 
     async fn transaction_split_detail(
         &self,
-        _transaction_id: &str,
+        transaction_id: &str,
     ) -> Result<Option<TransactionSplitDetail>> {
-        Err(split_bigquery_only_error())
+        let Some(parent) = self.transaction_by_id(transaction_id).await? else {
+            return Ok(None);
+        };
+        let client = self.client().await?;
+        let split = client
+            .query_opt(
+                "
+                SELECT
+                  split_id, parent_transaction_id, payload_hash, status, source,
+                  notes, actor_id, idempotency_key, created_at, updated_at,
+                  metadata_json
+                FROM transaction_splits
+                WHERE parent_transaction_id = $1
+                  AND status = 'active'
+                ORDER BY updated_at DESC, split_id DESC
+                LIMIT 1
+                ",
+                &[&transaction_id],
+            )
+            .await?
+            .as_ref()
+            .map(split_record_from_row)
+            .transpose()?;
+        let Some(active_split) = split.clone() else {
+            return Ok(Some(TransactionSplitDetail {
+                parent,
+                split: None,
+                lines: Vec::new(),
+                items: Vec::new(),
+            }));
+        };
+
+        let line_rows = client
+            .query(
+                "
+                SELECT
+                  split_line_id, split_id, parent_transaction_id, line_index,
+                  description, amount, category_id, category_source, context,
+                  status, actor_id, idempotency_key, metadata_json, created_at,
+                  updated_at
+                FROM transaction_split_lines
+                WHERE split_id = $1
+                  AND status = 'active'
+                ORDER BY line_index ASC
+                ",
+                &[&active_split.split_id],
+            )
+            .await?;
+        let lines = line_rows
+            .iter()
+            .map(split_line_record_from_row)
+            .collect::<Result<Vec<_>>>()?;
+
+        let item_rows = client
+            .query(
+                "
+                SELECT
+                  receipt_item_id, parent_transaction_id, split_id, split_line_id,
+                  item_index, description, quantity, unit, unit_price, total_price,
+                  code, store_name, status, actor_id, idempotency_key, created_at,
+                  updated_at, metadata_json
+                FROM receipt_items
+                WHERE split_id = $1
+                  AND status = 'active'
+                ORDER BY item_index ASC
+                ",
+                &[&active_split.split_id],
+            )
+            .await?;
+        let items = item_rows
+            .iter()
+            .map(receipt_item_record_from_row)
+            .collect::<Result<Vec<_>>>()?;
+
+        Ok(Some(TransactionSplitDetail {
+            parent,
+            split,
+            lines,
+            items,
+        }))
     }
 
     async fn clear_transaction_split(
         &self,
-        _transaction_id: &str,
-        _actor_id: &str,
-        _idempotency_key: &str,
+        transaction_id: &str,
+        actor_id: &str,
+        idempotency_key: &str,
         _reason: Option<&str>,
     ) -> Result<()> {
-        Err(split_bigquery_only_error())
+        let mut client = self.client().await?;
+        let tx = client.transaction().await?;
+        tx.execute(
+            "
+            UPDATE transaction_splits
+            SET status = 'inactive',
+                actor_id = $1,
+                idempotency_key = $2,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE parent_transaction_id = $3
+              AND status = 'active'
+            ",
+            &[&actor_id, &idempotency_key, &transaction_id],
+        )
+        .await?;
+        tx.execute(
+            "
+            UPDATE transaction_split_lines
+            SET status = 'inactive',
+                actor_id = $1,
+                idempotency_key = $2,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE parent_transaction_id = $3
+              AND status = 'active'
+            ",
+            &[&actor_id, &idempotency_key, &transaction_id],
+        )
+        .await?;
+        tx.execute(
+            "
+            UPDATE receipt_items
+            SET status = 'inactive',
+                actor_id = $1,
+                idempotency_key = $2,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE parent_transaction_id = $3
+              AND status = 'active'
+            ",
+            &[&actor_id, &idempotency_key, &transaction_id],
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
-    async fn split_candidates(&self, _since: NaiveDate) -> Result<Vec<SplitCandidateRow>> {
-        Err(split_bigquery_only_error())
+    async fn split_candidates(&self, since: NaiveDate) -> Result<Vec<SplitCandidateRow>> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                WITH unsplit_transactions AS (
+                  SELECT t.*
+                  FROM transactions t
+                  WHERE t.transaction_date >= $1
+                    AND NOT EXISTS (
+                      SELECT 1
+                      FROM transaction_splits s
+                      WHERE s.parent_transaction_id = t.transaction_id
+                        AND s.status = 'active'
+                    )
+                )
+                SELECT
+                  t.transaction_id,
+                  t.transaction_date,
+                  COALESCE(t.description, t.merchant_name, t.raw_description) AS description,
+                  t.amount,
+                  t.account_id,
+                  t.category_id,
+                  t.classifier_trace,
+                  p.policy_id,
+                  p.name,
+                  p.match_type
+                FROM unsplit_transactions t
+                JOIN split_review_policies p
+                  ON p.status = 'active'
+                 AND (
+                   (p.match_type = 'description_contains'
+                    AND STRPOS(LOWER(t.raw_description), LOWER(p.match_value)) > 0)
+                   OR (p.match_type = 'category_prefix'
+                       AND LEFT(COALESCE(t.category_id, ''), LENGTH(p.match_value)) = p.match_value)
+                   OR (p.match_type = 'account_id'
+                       AND COALESCE(t.account_id, '') = p.match_value)
+                 )
+                WHERE p.min_abs_amount IS NULL OR ABS(t.amount) >= p.min_abs_amount
+                ORDER BY t.transaction_date DESC, ABS(t.amount) DESC,
+                         t.transaction_id ASC, p.policy_id ASC
+                LIMIT 100
+                ",
+                &[&since],
+            )
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(SplitCandidateRow {
+                    transaction_id: row.try_get(0)?,
+                    transaction_date: row.try_get(1)?,
+                    description: row.try_get(2)?,
+                    amount: row.try_get(3)?,
+                    account_id: row.try_get(4)?,
+                    category_id: row.try_get(5)?,
+                    context: row.try_get(6)?,
+                    policy_id: row.try_get(7)?,
+                    policy_name: row.try_get(8)?,
+                    match_type: row.try_get(9)?,
+                })
+            })
+            .collect()
     }
 
     async fn item_prices(
         &self,
-        _query: &str,
-        _since: Option<NaiveDate>,
+        query: &str,
+        since: Option<NaiveDate>,
     ) -> Result<Vec<ItemPriceRow>> {
-        Err(split_bigquery_only_error())
+        let query_filter = if query.trim().is_empty() {
+            None
+        } else {
+            Some(query.trim())
+        };
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  t.transaction_id,
+                  t.transaction_date,
+                  i.description,
+                  i.quantity,
+                  i.unit,
+                  i.unit_price,
+                  i.total_price,
+                  i.code,
+                  i.store_name,
+                  t.description
+                FROM receipt_items i
+                JOIN transactions t
+                  ON t.transaction_id = i.parent_transaction_id
+                WHERE i.status = 'active'
+                  AND ($1::text IS NULL OR STRPOS(LOWER(i.description), LOWER($1)) > 0)
+                  AND ($2::date IS NULL OR t.transaction_date >= $2)
+                ORDER BY t.transaction_date DESC, i.description ASC, i.receipt_item_id ASC
+                LIMIT 100
+                ",
+                &[&query_filter, &since],
+            )
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(ItemPriceRow {
+                    transaction_id: row.try_get(0)?,
+                    transaction_date: row.try_get(1)?,
+                    description: row.try_get(2)?,
+                    quantity: row.try_get(3)?,
+                    unit: row.try_get(4)?,
+                    unit_price: row.try_get(5)?,
+                    total_price: row.try_get(6)?,
+                    code: row.try_get(7)?,
+                    store_name: row.try_get(8)?,
+                    parent_description: row.try_get(9)?,
+                })
+            })
+            .collect()
     }
 
     async fn all_rules(&self) -> Result<Vec<RuleRecord>> {
