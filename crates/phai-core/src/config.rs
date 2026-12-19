@@ -599,9 +599,11 @@ mod tests {
             "postgres://host/db?sslmode=disable"
         );
 
-        let mut config = AppConfig::default();
-        config.backend = BackendKind::Postgres;
-        config.database_url = Some("postgres://alice:very-secret@localhost:5432/phai".to_string());
+        let config = AppConfig {
+            backend: BackendKind::Postgres,
+            database_url: Some("postgres://alice:very-secret@localhost:5432/phai".to_string()),
+            ..AppConfig::default()
+        };
         let masked = config.masked_database_url().expect("masked url");
         assert_eq!(masked, "postgres://alice:***@localhost:5432/phai");
         assert!(!masked.contains("very-secret"));
@@ -623,10 +625,11 @@ mod tests {
         };
         paths.ensure().unwrap();
 
-        let mut config = AppConfig::default();
-        config.backend = BackendKind::Postgres;
-        config.database_url =
-            Some("postgres://fileuser:filepass@localhost:5432/filedb".to_string());
+        let config = AppConfig {
+            backend: BackendKind::Postgres,
+            database_url: Some("postgres://fileuser:filepass@localhost:5432/filedb".to_string()),
+            ..AppConfig::default()
+        };
         config.save(&paths).unwrap();
 
         let env_url = "postgres://envuser:envpass@localhost:5432/envdb";
