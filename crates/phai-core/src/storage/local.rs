@@ -797,7 +797,7 @@ impl FinanceStore for LocalStore {
                    status, metadata_json, actor_id, idempotency_key, created_at, updated_at
             FROM forecast_template
             {where_sql}
-            ORDER BY datetime(created_at) DESC
+            ORDER BY created_at DESC
             "
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -894,7 +894,7 @@ impl FinanceStore for LocalStore {
                    metadata_json, actor_id, idempotency_key, created_at, updated_at
             FROM plan_scenario
             {where_sql}
-            ORDER BY datetime(created_at) DESC
+            ORDER BY created_at DESC
             "
         );
         let mut stmt = conn.prepare(&sql)?;

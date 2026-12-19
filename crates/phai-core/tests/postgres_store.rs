@@ -865,12 +865,19 @@ async fn postgres_store_plan_scenarios_and_changes() {
     s2.idempotency_key = "scenario-2-key".to_string();
     s2.created_at = ts(1, 2, 9);
     s2.updated_at = ts(1, 2, 9);
+    let mut s3 = s1.clone();
+    s3.scenario_id = "scenario-3".to_string();
+    s3.name = "Cenário 3".to_string();
+    s3.status = "arquivado".to_string();
+    s3.idempotency_key = "scenario-3-key".to_string();
+    s3.created_at = ts(1, 1, 9) + chrono::Duration::milliseconds(500);
+    s3.updated_at = ts(1, 1, 9) + chrono::Duration::milliseconds(500);
     assert_eq!(
         store
-            .upsert_plan_scenarios(&[s1.clone(), s2.clone()])
+            .upsert_plan_scenarios(&[s1.clone(), s2.clone(), s3.clone()])
             .await
             .unwrap(),
-        2
+        3
     );
 
     let all = store.list_plan_scenarios(None).await.unwrap();
@@ -878,7 +885,7 @@ async fn postgres_store_plan_scenarios_and_changes() {
         all.iter()
             .map(|row| row.scenario_id.as_str())
             .collect::<Vec<_>>(),
-        vec!["scenario-2", "scenario-1"]
+        vec!["scenario-2", "scenario-3", "scenario-1"]
     );
     let active = store.list_plan_scenarios(Some("ativo")).await.unwrap();
     assert_eq!(active.len(), 1);
