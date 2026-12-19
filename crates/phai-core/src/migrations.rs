@@ -354,7 +354,7 @@ const BIGQUERY_MIGRATIONS: [Migration; 43] = [
     ),
 ];
 
-const POSTGRES_MIGRATIONS: [Migration; 43] = [
+const POSTGRES_MIGRATIONS: [Migration; 45] = [
     (
         "001_initial",
         include_str!("../../../schema/postgres/001_initial.sql"),
@@ -527,6 +527,14 @@ const POSTGRES_MIGRATIONS: [Migration; 43] = [
         "043_reportable_ofx_day_shift",
         include_str!("../../../schema/postgres/043_reportable_ofx_day_shift.sql"),
     ),
+    (
+        "044_transaction_splits",
+        include_str!("../../../schema/postgres/044_transaction_splits.sql"),
+    ),
+    (
+        "045_receipt_items",
+        include_str!("../../../schema/postgres/045_receipt_items.sql"),
+    ),
 ];
 
 fn backend_migrations(backend: BackendKind) -> &'static [Migration] {
@@ -631,6 +639,16 @@ mod tests {
             )
             .expect("same-person-transfer row");
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn postgres_migrations_include_split_and_receipt_tables() {
+        assert!(POSTGRES_MIGRATIONS
+            .iter()
+            .any(|(version, _)| *version == "044_transaction_splits"));
+        assert!(POSTGRES_MIGRATIONS
+            .iter()
+            .any(|(version, _)| *version == "045_receipt_items"));
     }
 
     #[test]
