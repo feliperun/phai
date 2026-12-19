@@ -1,5 +1,7 @@
 use super::{FinanceStore, TransactionAnatomyPatch};
 use crate::config::AppConfig;
+use crate::import::mapping;
+use crate::import::source::{ImportSource, SourceRow};
 use crate::models::{
     parse_datetime_or_now, AccountRecord, AccountSnapshotRecord, AuditEvent, BudgetStatusRow,
     CardClosedTransactionRow, CardSummaryRow, CashflowRow, CategoryBudgetRecord, CategoryRecord,
@@ -4877,6 +4879,119 @@ impl FinanceStore for BigQueryStore {
         );
         self.insert_audit_events(&[audit]).await?;
         Ok(())
+    }
+}
+
+impl BigQueryStore {
+    fn qualified_information_schema(&self, view: &str) -> Result<String> {
+        Ok(format!(
+            "`{}.{}.INFORMATION_SCHEMA.{}`",
+            self.config.project_id()?,
+            self.config.dataset_id()?,
+            view
+        ))
+    }
+
+    async fn import_column_types(&self, table: &str) -> Result<Vec<(String, String)>> {
+        validate_import_table_identifier(table)?;
+        let sql = format!(
+            "SELECT column_name, data_type FROM {} WHERE table_name = @table ORDER BY ordinal_position",
+            self.qualified_information_schema("COLUMNS")?,
+        );
+        let response = self
+            .run_query_with_params(&sql, &[Param::string("table", table)])
+            .await?;
+        let mut columns = Vec::with_capacity(response.rows.len());
+        for row in &response.rows {
+            let values = row_values(row);
+            columns.push((
+                required_string(&values, 0, "column_name")?,
+                required_string(&values, 1, "data_type")?,
+            ));
+        }
+        Ok(columns)
+    }
+}
+
+fn validate_import_table_identifier(table: &str) -> Result<()> {
+    if table.is_empty()
+        || !table
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+    {
+        return Err(anyhow!("Nome de tabela BigQuery inválido: {table}"));
+    }
+    Ok(())
+}
+
+fn import_select_expression(column: &str, data_type: &str) -> String {
+    let expression = match data_type.to_ascii_uppercase().as_str() {
+        "DATE" => format!("FORMAT_DATE('%Y-%m-%d', `{column}`)"),
+        "TIMESTAMP" => {
+            format!("FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', `{column}`, 'UTC')")
+        }
+        "JSON" => format!("TO_JSON_STRING(`{column}`)"),
+        _ => format!("CAST(`{column}` AS STRING)"),
+    };
+    format!("{expression} AS `{column}`")
+}
+
+#[async_trait(?Send)]
+impl ImportSource for BigQueryStore {
+    async fn tables(&self) -> Result<Vec<String>> {
+        let sql = format!(
+            "SELECT table_name FROM {} WHERE table_type = 'BASE TABLE' ORDER BY table_name",
+            self.qualified_information_schema("TABLES")?,
+        );
+        let response = self.run_query(&sql).await?;
+        Ok(response
+            .rows
+            .iter()
+            .filter_map(|row| row.f.first().and_then(|cell| parse_scalar_string(&cell.v)))
+            .collect())
+    }
+
+    async fn columns(&self, table: &str) -> Result<Vec<String>> {
+        let columns = self.import_column_types(table).await?;
+        Ok(columns
+            .into_iter()
+            .map(|(column_name, _)| column_name)
+            .collect())
+    }
+
+    async fn rows(&self, table: &str) -> Result<Vec<SourceRow>> {
+        let mapping = mapping::mapping_for_table(table)
+            .with_context(|| format!("Tabela BigQuery sem mapeamento de importação: {table}"))?;
+        let columns = self.import_column_types(table).await?;
+        if columns.is_empty() {
+            return Ok(Vec::new());
+        }
+        let select_list = columns
+            .iter()
+            .map(|(column, data_type)| import_select_expression(column, data_type))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT {select_list} FROM {} ORDER BY `{}`",
+            self.qualified_table(table)?,
+            mapping.primary_key,
+        );
+        let response = self.run_query(&sql).await?;
+        let column_names = columns
+            .iter()
+            .map(|(column, _)| column.as_str())
+            .collect::<Vec<_>>();
+        Ok(response
+            .rows
+            .iter()
+            .map(|row| {
+                row_values(row)
+                    .into_iter()
+                    .zip(column_names.iter())
+                    .map(|(value, column)| ((*column).to_string(), value))
+                    .collect()
+            })
+            .collect())
     }
 }
 
