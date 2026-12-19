@@ -17,6 +17,8 @@ pub mod scenario;
 mod split_payload;
 pub mod splits;
 pub mod storage;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 pub use config::{AppConfig, BackendKind, ConfigPaths};
 pub use installments::{
