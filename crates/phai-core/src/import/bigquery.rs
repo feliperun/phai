@@ -13,6 +13,7 @@
 use super::mapping::{check_live_columns, ColumnMapping, TableMapping, TABLE_MAPPINGS};
 use super::source::ImportSource;
 use anyhow::{anyhow, bail, Context, Result};
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
 use tokio_postgres::types::ToSql;
@@ -28,8 +29,15 @@ pub const DEFAULT_BATCH_SIZE: usize = 500;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableImportReport {
     pub table: String,
+    /// Rows inserted or updated in the target during this run.
     pub rows: usize,
     pub batches: usize,
+    pub inserted: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    /// Primary keys present in the target and absent from the source, sorted.
+    /// These rows are reported and never deleted.
+    pub target_only: Vec<String>,
 }
 
 /// Result of an import run, in foreign-key-safe table order.
@@ -38,6 +46,8 @@ pub struct ImportReport {
     pub tables: Vec<TableImportReport>,
     pub rows: usize,
     pub batches: usize,
+    /// Total number of target-only rows reported across all tables.
+    pub target_only: usize,
 }
 
 /// Copy every mapped table from `source` into the Postgres database at
@@ -82,6 +92,7 @@ async fn import_with_client<S: ImportSource + ?Sized>(
         let table_report = copy_table(source, client, mapping, batch_size).await?;
         report.rows += table_report.rows;
         report.batches += table_report.batches;
+        report.target_only += table_report.target_only.len();
         report.tables.push(table_report);
     }
     Ok(report)
@@ -129,11 +140,7 @@ async fn copy_table<S: ImportSource + ?Sized>(
         .filter(|column| column.destination().is_some())
         .collect();
     if mapped_columns.is_empty() {
-        return Ok(TableImportReport {
-            table: mapping.source_table.to_string(),
-            rows: 0,
-            batches: 0,
-        });
+        return Ok(empty_table_report(mapping.source_table, Vec::new()));
     }
 
     let target_types = target_column_types(client, mapping.target_table).await?;
@@ -152,16 +159,59 @@ async fn copy_table<S: ImportSource + ?Sized>(
         plan.push((column, destination, cast_type));
     }
 
+    let tracks_updated_at = plan.iter().any(|(column, destination, _)| {
+        column.source_column == "updated_at" && *destination == "updated_at"
+    });
+    let target_rows = target_row_states(client, mapping, tracks_updated_at).await?;
+
     let mut rows = source.rows(mapping.source_table).await?;
     rows.sort_by(|left, right| {
         source_primary_key(left, mapping.primary_key)
             .cmp(source_primary_key(right, mapping.primary_key))
     });
-    if rows.is_empty() {
+    let source_keys: BTreeSet<String> = rows
+        .iter()
+        .map(|row| source_primary_key(row, mapping.primary_key).to_string())
+        .collect();
+    let target_only: Vec<String> = target_rows
+        .keys()
+        .filter(|key| !source_keys.contains(*key))
+        .cloned()
+        .collect();
+
+    let mut changed_rows = Vec::new();
+    let mut inserted = 0usize;
+    let mut updated = 0usize;
+    let mut unchanged = 0usize;
+    for row in rows {
+        let key = source_primary_key(&row, mapping.primary_key);
+        match target_rows.get(key) {
+            None => {
+                inserted += 1;
+                changed_rows.push(row);
+            }
+            Some(target_updated_at) => {
+                if tracks_updated_at
+                    && source_updated_after_target(&row, mapping, key, target_updated_at.as_ref())?
+                {
+                    updated += 1;
+                    changed_rows.push(row);
+                } else {
+                    unchanged += 1;
+                }
+            }
+        }
+    }
+
+    if changed_rows.is_empty() {
         return Ok(TableImportReport {
             table: mapping.source_table.to_string(),
             rows: 0,
             batches: 0,
+            inserted,
+            updated,
+            unchanged,
+            target_only,
         });
     }
 
@@ -172,7 +222,7 @@ async fn copy_table<S: ImportSource + ?Sized>(
         .with_context(|| format!("preparar INSERT da tabela {}", mapping.target_table))?;
 
     let mut batches = 0;
-    for chunk in rows.chunks(batch_size) {
+    for chunk in changed_rows.chunks(batch_size) {
         let tx = client
             .transaction()
             .await
@@ -215,9 +265,86 @@ async fn copy_table<S: ImportSource + ?Sized>(
 
     Ok(TableImportReport {
         table: mapping.source_table.to_string(),
-        rows: rows.len(),
+        rows: changed_rows.len(),
         batches,
+        inserted,
+        updated,
+        unchanged,
+        target_only,
     })
+}
+
+fn empty_table_report(table: &str, target_only: Vec<String>) -> TableImportReport {
+    TableImportReport {
+        table: table.to_string(),
+        rows: 0,
+        batches: 0,
+        inserted: 0,
+        updated: 0,
+        unchanged: 0,
+        target_only,
+    }
+}
+
+/// Read the target primary keys and, when tracked, their current `updated_at`.
+async fn target_row_states(
+    client: &Client,
+    mapping: &TableMapping,
+    tracks_updated_at: bool,
+) -> Result<BTreeMap<String, Option<DateTime<Utc>>>> {
+    let primary_key = quote_identifier(mapping.primary_key);
+    let table = quote_identifier(mapping.target_table);
+    let sql = if tracks_updated_at {
+        format!("SELECT {primary_key}::text, \"updated_at\" FROM {table}")
+    } else {
+        format!("SELECT {primary_key}::text FROM {table}")
+    };
+    let rows = client.query(sql.as_str(), &[]).await.with_context(|| {
+        format!(
+            "ler estado atual da tabela {} para atualização incremental",
+            mapping.target_table
+        )
+    })?;
+    let mut states = BTreeMap::new();
+    for row in rows {
+        let key: String = row.try_get(0)?;
+        let updated_at = if tracks_updated_at {
+            row.try_get::<_, Option<DateTime<Utc>>>(1)?
+        } else {
+            None
+        };
+        states.insert(key, updated_at);
+    }
+    Ok(states)
+}
+
+fn source_updated_after_target(
+    row: &super::source::SourceRow,
+    mapping: &TableMapping,
+    key: &str,
+    target_updated_at: Option<&DateTime<Utc>>,
+) -> Result<bool> {
+    let Some(target_updated_at) = target_updated_at else {
+        return Ok(true);
+    };
+    let raw = row
+        .get("updated_at")
+        .and_then(|value| value.as_deref())
+        .with_context(|| {
+            format!(
+                "atualizar linha da tabela {} (chave {}={}): updated_at ausente na origem",
+                mapping.target_table, mapping.primary_key, key
+            )
+        })?;
+    let source_updated = DateTime::parse_from_rfc3339(raw)
+        .map(|value| value.with_timezone(&Utc))
+        .with_context(|| {
+            format!(
+                "atualizar linha da tabela {} (chave {}={}): updated_at inválido na origem: {raw}",
+                mapping.target_table, mapping.primary_key, key
+            )
+        })?;
+    Ok(source_updated > *target_updated_at)
 }
 
 fn insert_sql(
