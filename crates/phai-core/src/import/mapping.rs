@@ -29,6 +29,9 @@ pub enum ColumnTarget {
 pub struct ColumnMapping {
     pub source_column: &'static str,
     pub target: ColumnTarget,
+    /// Value written when the source holds NULL but the Postgres column is
+    /// NOT NULL; it matches that column's default.
+    pub null_as: Option<&'static str>,
 }
 
 impl ColumnMapping {
@@ -37,6 +40,7 @@ impl ColumnMapping {
         Self {
             source_column,
             target: ColumnTarget::Column(destination_column),
+            null_as: None,
         }
     }
 
@@ -45,6 +49,7 @@ impl ColumnMapping {
         Self {
             source_column,
             target: ColumnTarget::Dropped(reason),
+            null_as: None,
         }
     }
 
@@ -91,6 +96,15 @@ impl TableMapping {
 
 const fn col(source_column: &'static str) -> ColumnMapping {
     ColumnMapping::column(source_column, source_column)
+}
+
+/// A copied column whose NULL source values become `fallback`, the Postgres
+/// column's default, because the target is NOT NULL and BigQuery is not.
+const fn col_null_as(source_column: &'static str, fallback: &'static str) -> ColumnMapping {
+    ColumnMapping {
+        null_as: Some(fallback),
+        ..ColumnMapping::column(source_column, source_column)
+    }
 }
 
 const fn dropped(source_column: &'static str, reason: &'static str) -> ColumnMapping {
@@ -183,7 +197,7 @@ pub const TABLE_MAPPINGS: &[TableMapping] = &[
             col("created_at"),
             col("updated_at"),
             dropped("amount_cents", AMOUNT_CENTS_DROPPED),
-            col("raw_description"),
+            col_null_as("raw_description", ""),
             col("merchant_name"),
             col("purpose"),
             col("classifier_trace"),
@@ -313,7 +327,7 @@ pub const TABLE_MAPPINGS: &[TableMapping] = &[
             col("source"),
             col("actor_id"),
             col("idempotency_key"),
-            col("metadata_json"),
+            col_null_as("metadata_json", "{}"),
             col("created_at"),
         ],
     },

@@ -317,7 +317,7 @@ fn row_values(
             .get(column.source_column)
             .and_then(|value| value.as_deref());
         let value = match raw {
-            None => None,
+            None => column.null_as.map(str::to_string),
             Some(text) => Some(normalize_value(
                 column.source_column,
                 destination,
@@ -574,7 +574,35 @@ pub(crate) async fn connect_target(
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_value;
+    use super::{normalize_value, row_values};
+    use crate::import::mapping::{mapping_for_table, ColumnTarget};
+    use crate::import::source::SourceRow;
+
+    /// Measured 2026-12-19 on the household dataset: two transactions without
+    /// `raw_description` and twelve snapshots without `metadata_json` stopped
+    /// the import on the Postgres NOT NULL constraint. A declared null
+    /// fallback writes the column's Postgres default instead.
+    #[test]
+    fn bigquery_import_writes_the_declared_fallback_for_a_null_source_value() {
+        for (table, column, fallback) in [
+            ("transactions", "raw_description", ""),
+            ("account_snapshots", "metadata_json", "{}"),
+        ] {
+            let mapping = mapping_for_table(table).expect("mapped table");
+            let declared = mapping.column(column).expect("mapped column");
+            let ColumnTarget::Column(destination) = declared.target else {
+                panic!("{table}.{column} is copied");
+            };
+            let mut row = SourceRow::new();
+            row.insert(column.to_string(), None);
+            let plan = [(declared, destination, "text")];
+            assert_eq!(
+                row_values(&row, &plan).unwrap(),
+                vec![Some(fallback.to_string())],
+                "{table}.{column}"
+            );
+        }
+    }
 
     #[test]
     fn bigquery_import_money_accepts_decimal_string_and_integer_cents() {
