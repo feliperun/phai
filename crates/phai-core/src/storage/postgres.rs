@@ -179,6 +179,81 @@ fn category_budget_record_from_row(row: &Row) -> Result<CategoryBudgetRecord> {
     })
 }
 
+/// A month-specific budget wins over the default budget (`month_ref` NULL) for the same
+/// category and subcategory.
+fn effective_budgets(
+    records: Vec<CategoryBudgetRecord>,
+) -> BTreeMap<(String, Option<String>), CategoryBudgetRecord> {
+    let mut effective = BTreeMap::new();
+    for record in records {
+        let key = (record.category_id.clone(), record.subcategory_id.clone());
+        match effective.entry(key) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(record);
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                if record.month_ref.is_some() {
+                    entry.insert(record);
+                }
+            }
+        }
+    }
+    effective
+}
+
+/// `(day_of_month, days_in_month)` when `month` is the month of `today`, used to project
+/// the month's spend; `None` for any other month.
+fn month_progress(month: &str, today: NaiveDate) -> Option<(u32, u32)> {
+    if month != today.format("%Y-%m").to_string() {
+        return None;
+    }
+    let first_next = if today.month() == 12 {
+        NaiveDate::from_ymd_opt(today.year() + 1, 1, 1)
+    } else {
+        NaiveDate::from_ymd_opt(today.year(), today.month() + 1, 1)
+    }
+    .unwrap_or(today);
+    let last = first_next.checked_sub_days(Days::new(1)).unwrap_or(today);
+    Some((today.day(), last.day()))
+}
+
+fn percent_of(amount: Decimal, budget: Decimal) -> Decimal {
+    if budget.is_zero() {
+        Decimal::ZERO
+    } else {
+        (amount / budget * Decimal::from(100)).round_dp(2)
+    }
+}
+
+fn budget_status_row(
+    month: &str,
+    category_id: String,
+    record: CategoryBudgetRecord,
+    actual: Decimal,
+    progress: Option<(u32, u32)>,
+) -> BudgetStatusRow {
+    let budget = record.amount;
+    let usage_pct = percent_of(actual, budget);
+    let projected_pct = match progress {
+        Some((day_of_month, days_in_month)) if day_of_month > 0 => percent_of(
+            actual / Decimal::from(day_of_month) * Decimal::from(days_in_month),
+            budget,
+        ),
+        _ => usage_pct,
+    };
+    BudgetStatusRow {
+        category_id,
+        subcategory_id: record.subcategory_id,
+        month_ref: month.to_string(),
+        budget_amount: budget,
+        actual_amount: actual,
+        usage_pct,
+        projected_pct,
+        alert: usage_pct >= Decimal::from(record.alert_threshold_pct),
+        alert_threshold_pct: record.alert_threshold_pct,
+    }
+}
+
 fn forecast_record_from_row(row: &Row) -> Result<ForecastRecord> {
     Ok(ForecastRecord {
         forecast_id: row.try_get(0)?,
@@ -2536,70 +2611,21 @@ impl FinanceStore for PostgresStore {
                 &[&month],
             )
             .await?;
-        let mut seen = BTreeMap::<(String, Option<String>), CategoryBudgetRecord>::new();
-        for row in budget_rows {
-            let record = category_budget_record_from_row(&row)?;
-            let key = (record.category_id.clone(), record.subcategory_id.clone());
-            match seen.entry(key) {
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(record);
-                }
-                std::collections::btree_map::Entry::Occupied(mut entry) => {
-                    if record.month_ref.is_some() {
-                        entry.insert(record);
-                    }
-                }
-            }
-        }
-
-        let today = Utc::now().date_naive();
-        let current_month = today.format("%Y-%m").to_string();
-        let (day_of_month, days_in_month) = if month == current_month {
-            let day = today.day();
-            let first_next = if today.month() == 12 {
-                NaiveDate::from_ymd_opt(today.year() + 1, 1, 1)
-            } else {
-                NaiveDate::from_ymd_opt(today.year(), today.month() + 1, 1)
-            }
-            .unwrap_or(today);
-            let last = first_next.checked_sub_days(Days::new(1)).unwrap_or(today);
-            (day, last.day())
-        } else {
-            (0u32, 0u32)
-        };
-
-        let mut results = Vec::new();
-        for ((cat, _sub), record) in seen {
-            let actual = spend_by_cat.get(&cat).copied().unwrap_or(Decimal::ZERO);
-            let budget = record.amount;
-            let usage_pct = if budget.is_zero() {
-                Decimal::ZERO
-            } else {
-                (actual / budget * Decimal::from(100)).round_dp(2)
-            };
-            let projected_pct = if month == current_month && day_of_month > 0 {
-                let projected = actual / Decimal::from(day_of_month) * Decimal::from(days_in_month);
-                if budget.is_zero() {
-                    Decimal::ZERO
-                } else {
-                    (projected / budget * Decimal::from(100)).round_dp(2)
-                }
-            } else {
-                usage_pct
-            };
-            let alert = usage_pct >= Decimal::from(record.alert_threshold_pct);
-            results.push(BudgetStatusRow {
-                category_id: cat,
-                subcategory_id: record.subcategory_id,
-                month_ref: month.to_string(),
-                budget_amount: budget,
-                actual_amount: actual,
-                usage_pct,
-                projected_pct,
-                alert,
-                alert_threshold_pct: record.alert_threshold_pct,
-            });
-        }
+        let records = budget_rows
+            .iter()
+            .map(category_budget_record_from_row)
+            .collect::<Result<Vec<_>>>()?;
+        let progress = month_progress(month, Utc::now().date_naive());
+        let mut results: Vec<BudgetStatusRow> = effective_budgets(records)
+            .into_iter()
+            .map(|((category_id, _subcategory_id), record)| {
+                let actual = spend_by_cat
+                    .get(&category_id)
+                    .copied()
+                    .unwrap_or(Decimal::ZERO);
+                budget_status_row(month, category_id, record, actual, progress)
+            })
+            .collect();
         results.sort_by(|a, b| a.category_id.cmp(&b.category_id));
         Ok(results)
     }
