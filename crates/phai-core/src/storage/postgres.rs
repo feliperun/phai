@@ -826,7 +826,7 @@ impl FinanceStore for PostgresStore {
                 FROM forecast_template
                 WHERE ($1::text IS NULL OR kind = $1)
                   AND ($2::text IS NULL OR status = $2)
-                ORDER BY created_at DESC
+                ORDER BY date_trunc('second', created_at) DESC, created_at ASC
                 ",
                 &[&kind, &status],
             )
@@ -983,7 +983,7 @@ impl FinanceStore for PostgresStore {
                        metadata_json, actor_id, idempotency_key, created_at, updated_at
                 FROM plan_scenario
                 WHERE ($1::text IS NULL OR status = $1)
-                ORDER BY created_at DESC
+                ORDER BY date_trunc('second', created_at) DESC, created_at ASC
                 ",
                 &[&status],
             )
