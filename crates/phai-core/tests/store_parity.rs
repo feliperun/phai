@@ -16,6 +16,7 @@ use phai_core::storage::{validate_table_name, FinanceStore};
 use phai_core::test_support::postgres::PostgresCluster;
 use rust_decimal::Decimal;
 use serde_json::json;
+use serial_test::serial;
 use std::fs;
 use std::path::PathBuf;
 
@@ -919,6 +920,7 @@ async fn store_parity_transactions_upsert_and_dedup_local() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn store_parity_transactions_upsert_and_dedup_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_transactions_upsert_and_dedup(&store).await;
@@ -931,6 +933,7 @@ async fn store_parity_snapshots_local() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn store_parity_snapshots_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_snapshots(&store).await;
@@ -943,6 +946,7 @@ async fn store_parity_rules_local() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn store_parity_rules_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_rules(&store).await;
@@ -955,6 +959,7 @@ async fn store_parity_categories_local() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn store_parity_categories_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_categories(&store).await;
@@ -967,6 +972,7 @@ async fn store_parity_forecasts_and_templates_local() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn store_parity_forecasts_and_templates_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_forecasts_and_templates(&store).await;
@@ -979,6 +985,7 @@ async fn store_parity_plan_scenarios_and_changes_local() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn store_parity_plan_scenarios_and_changes_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_plan_scenarios_and_changes(&store).await;
@@ -991,6 +998,7 @@ async fn store_parity_migrations_bookkeeping_local() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn store_parity_migrations_bookkeeping_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_migrations_bookkeeping(&store).await;

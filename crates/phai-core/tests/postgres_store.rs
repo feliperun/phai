@@ -10,6 +10,7 @@ use phai_core::storage::{validate_table_name, FinanceStore, TransactionAnatomyPa
 use phai_core::test_support::postgres::PostgresCluster;
 use rust_decimal::Decimal;
 use serde_json::json;
+use serial_test::serial;
 use std::fs;
 use std::path::PathBuf;
 
@@ -111,6 +112,7 @@ fn transaction(
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn postgres_store_transactions_upsert_and_dedup() {
     let (_cluster, store) = setup().await;
 
@@ -243,6 +245,7 @@ async fn postgres_store_transactions_upsert_and_dedup() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn postgres_store_snapshots() {
     let (_cluster, store) = setup().await;
 
@@ -342,6 +345,7 @@ async fn postgres_store_snapshots() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn postgres_store_rules() {
     let (_cluster, store) = setup().await;
 
@@ -411,6 +415,7 @@ async fn postgres_store_rules() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn postgres_store_categories() {
     let (_cluster, store) = setup().await;
 
@@ -486,6 +491,7 @@ async fn postgres_store_categories() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn postgres_store_budgets() {
     let (_cluster, store) = setup().await;
 
@@ -619,6 +625,7 @@ fn forecast(
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn postgres_store_migrations_bookkeeping() {
     let (_cluster, store) = setup().await;
 
@@ -638,6 +645,7 @@ async fn postgres_store_migrations_bookkeeping() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn postgres_store_forecasts_and_templates() {
     let (_cluster, store) = setup().await;
 
@@ -843,6 +851,7 @@ async fn postgres_store_forecasts_and_templates() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn postgres_store_plan_scenarios_and_changes() {
     let (_cluster, store) = setup().await;
 
@@ -1019,6 +1028,7 @@ async fn postgres_store_plan_scenarios_and_changes() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn postgres_store_reports_and_views() {
     let (_cluster, store) = setup().await;
 
@@ -1413,6 +1423,7 @@ async fn postgres_store_reports_and_views() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn postgres_store_transaction_mutations() {
     let (_cluster, store) = setup().await;
 
@@ -1554,6 +1565,7 @@ async fn postgres_store_transaction_mutations() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn postgres_splits_apply_detail_route_and_clear() {
     let (_cluster, store) = setup().await;
 
@@ -1785,6 +1797,7 @@ async fn postgres_splits_apply_detail_route_and_clear() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[serial]
 async fn postgres_splits_candidates_and_item_prices() {
     let (_cluster, store) = setup().await;
 
