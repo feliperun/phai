@@ -14,6 +14,7 @@ use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use chrono::{Datelike, Days, NaiveDate, Utc};
 use deadpool_postgres::{Manager, Pool};
+use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,8 +85,8 @@ fn url_requests_tls(database_url: &str) -> bool {
     })
 }
 
-fn unsupported_method(method: &str) -> anyhow::Error {
-    anyhow!("PostgresStore method {method} is not implemented")
+fn split_bigquery_only_error() -> anyhow::Error {
+    anyhow!("transaction split/detailing is supported only on the BigQuery backend")
 }
 
 async fn table_exists(client: &tokio_postgres::Client, table: &str) -> Result<bool> {
@@ -176,6 +177,124 @@ fn category_budget_record_from_row(row: &Row) -> Result<CategoryBudgetRecord> {
         created_at: row.try_get(8)?,
         updated_at: row.try_get(9)?,
     })
+}
+
+fn forecast_record_from_row(row: &Row) -> Result<ForecastRecord> {
+    Ok(ForecastRecord {
+        forecast_id: row.try_get(0)?,
+        due_date: row.try_get(1)?,
+        description: row.try_get(2)?,
+        amount: row.try_get(3)?,
+        category_id: row.try_get(4)?,
+        account_id: row.try_get(5)?,
+        status: row.try_get(6)?,
+        recurrence: row.try_get(7)?,
+        actor_id: row.try_get(8)?,
+        idempotency_key: row.try_get(9)?,
+        metadata_json: row.try_get(10)?,
+        created_at: row.try_get(11)?,
+        updated_at: row.try_get(12)?,
+        template_id: row.try_get(13)?,
+        realized_transaction_id: row.try_get(14)?,
+        realized_at: row.try_get(15)?,
+    })
+}
+
+fn forecast_template_record_from_row(row: &Row) -> Result<ForecastTemplateRecord> {
+    Ok(ForecastTemplateRecord {
+        template_id: row.try_get(0)?,
+        kind: row.try_get(1)?,
+        description: row.try_get(2)?,
+        merchant_pattern: row.try_get(3)?,
+        category_id: row.try_get(4)?,
+        account_id: row.try_get(5)?,
+        amount: row.try_get(6)?,
+        amount_lower: row.try_get(7)?,
+        amount_upper: row.try_get(8)?,
+        cadence: row.try_get(9)?,
+        next_due_day: row.try_get(10)?,
+        start_date: row.try_get(11)?,
+        end_date: row.try_get(12)?,
+        remaining_count: row.try_get(13)?,
+        source: row.try_get(14)?,
+        confidence: row.try_get(15)?,
+        status: row.try_get(16)?,
+        metadata_json: row.try_get(17)?,
+        actor_id: row.try_get(18)?,
+        idempotency_key: row.try_get(19)?,
+        created_at: row.try_get(20)?,
+        updated_at: row.try_get(21)?,
+    })
+}
+
+fn plan_scenario_record_from_row(row: &Row) -> Result<PlanScenarioRecord> {
+    Ok(PlanScenarioRecord {
+        scenario_id: row.try_get(0)?,
+        name: row.try_get(1)?,
+        description: row.try_get(2)?,
+        status: row.try_get(3)?,
+        promoted_at: row.try_get(4)?,
+        metadata_json: row.try_get(5)?,
+        actor_id: row.try_get(6)?,
+        idempotency_key: row.try_get(7)?,
+        created_at: row.try_get(8)?,
+        updated_at: row.try_get(9)?,
+    })
+}
+
+fn plan_change_record_from_row(row: &Row) -> Result<PlanChangeRecord> {
+    Ok(PlanChangeRecord {
+        change_id: row.try_get(0)?,
+        scenario_id: row.try_get(1)?,
+        kind: row.try_get(2)?,
+        target_forecast_id: row.try_get(3)?,
+        target_template_id: row.try_get(4)?,
+        month: row.try_get(5)?,
+        effective_from: row.try_get(6)?,
+        amount: row.try_get(7)?,
+        months_count: row.try_get(8)?,
+        description: row.try_get(9)?,
+        category_id: row.try_get(10)?,
+        account_id: row.try_get(11)?,
+        status: row.try_get(12)?,
+        payload_json: row.try_get(13)?,
+        actor_id: row.try_get(14)?,
+        idempotency_key: row.try_get(15)?,
+        created_at: row.try_get(16)?,
+        updated_at: row.try_get(17)?,
+    })
+}
+
+fn card_summary_row_from_row(row: Row) -> Result<CardSummaryRow> {
+    Ok(CardSummaryRow {
+        month_ref: row.try_get(0)?,
+        account_id: row.try_get(1)?,
+        total_charges: row.try_get(2)?,
+        open_amount: row.try_get(3)?,
+        installments_future: row.try_get(4)?,
+        transaction_count: row.try_get(5)?,
+    })
+}
+
+fn decimal_to_cents(value: Decimal) -> Result<i64> {
+    let scaled = (value * Decimal::from(100u32)).round();
+    scaled
+        .to_i64()
+        .with_context(|| format!("Valor monetário fora do range i64: {value}"))
+}
+
+fn last_day_of_target_month(month_start: NaiveDate, today: NaiveDate) -> Result<NaiveDate> {
+    let (year, month) = (month_start.year(), month_start.month());
+    let next_month_first = if month == 12 {
+        NaiveDate::from_ymd_opt(year + 1, 1, 1)
+    } else {
+        NaiveDate::from_ymd_opt(year, month + 1, 1)
+    }
+    .context("Falha ao calcular início do mês seguinte")?;
+    let last_day = next_month_first
+        .checked_sub_days(Days::new(1))
+        .context("Falha ao calcular último dia do mês")?;
+    Ok(if last_day > today { today } else { last_day })
 }
 
 #[async_trait(?Send)]
@@ -540,96 +659,506 @@ impl FinanceStore for PostgresStore {
         Ok(rows.len())
     }
 
-    async fn upsert_forecasts(&self, _rows: &[ForecastRecord]) -> Result<usize> {
-        Err(unsupported_method("upsert_forecasts"))
+    async fn upsert_forecasts(&self, rows: &[ForecastRecord]) -> Result<usize> {
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let mut client = self.client().await?;
+        let tx = client.transaction().await?;
+        let stmt = tx
+            .prepare(
+                "
+                INSERT INTO forecast (
+                  forecast_id, due_date, description, amount, category_id, account_id,
+                  status, recurrence, actor_id, idempotency_key, metadata_json, created_at,
+                  updated_at, template_id, realized_transaction_id, realized_at
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                ON CONFLICT (forecast_id) DO UPDATE SET
+                  due_date = EXCLUDED.due_date,
+                  description = EXCLUDED.description,
+                  amount = EXCLUDED.amount,
+                  category_id = EXCLUDED.category_id,
+                  account_id = EXCLUDED.account_id,
+                  status = EXCLUDED.status,
+                  recurrence = EXCLUDED.recurrence,
+                  actor_id = EXCLUDED.actor_id,
+                  idempotency_key = EXCLUDED.idempotency_key,
+                  metadata_json = EXCLUDED.metadata_json,
+                  updated_at = EXCLUDED.updated_at,
+                  template_id = EXCLUDED.template_id,
+                  realized_transaction_id = EXCLUDED.realized_transaction_id,
+                  realized_at = EXCLUDED.realized_at
+                ",
+            )
+            .await?;
+        for row in rows {
+            tx.execute(
+                &stmt,
+                &[
+                    &row.forecast_id,
+                    &row.due_date,
+                    &row.description,
+                    &row.amount,
+                    &row.category_id,
+                    &row.account_id,
+                    &row.status,
+                    &row.recurrence,
+                    &row.actor_id,
+                    &row.idempotency_key,
+                    &row.metadata_json,
+                    &row.created_at,
+                    &row.updated_at,
+                    &row.template_id,
+                    &row.realized_transaction_id,
+                    &row.realized_at,
+                ],
+            )
+            .await?;
+        }
+        drop(stmt);
+        tx.commit().await?;
+        Ok(rows.len())
     }
 
-    async fn upsert_forecast_templates(&self, _rows: &[ForecastTemplateRecord]) -> Result<usize> {
-        Err(unsupported_method("upsert_forecast_templates"))
+    async fn upsert_forecast_templates(&self, rows: &[ForecastTemplateRecord]) -> Result<usize> {
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let mut client = self.client().await?;
+        let tx = client.transaction().await?;
+        let stmt = tx
+            .prepare(
+                "
+                INSERT INTO forecast_template (
+                  template_id, kind, description, merchant_pattern, category_id, account_id,
+                  amount, amount_lower, amount_upper, cadence, next_due_day,
+                  start_date, end_date, remaining_count, source, confidence,
+                  status, metadata_json, actor_id, idempotency_key, created_at, updated_at
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+                ON CONFLICT (template_id) DO UPDATE SET
+                  kind = EXCLUDED.kind,
+                  description = EXCLUDED.description,
+                  merchant_pattern = EXCLUDED.merchant_pattern,
+                  category_id = EXCLUDED.category_id,
+                  account_id = EXCLUDED.account_id,
+                  amount = EXCLUDED.amount,
+                  amount_lower = EXCLUDED.amount_lower,
+                  amount_upper = EXCLUDED.amount_upper,
+                  cadence = EXCLUDED.cadence,
+                  next_due_day = EXCLUDED.next_due_day,
+                  start_date = EXCLUDED.start_date,
+                  end_date = EXCLUDED.end_date,
+                  remaining_count = EXCLUDED.remaining_count,
+                  source = EXCLUDED.source,
+                  confidence = EXCLUDED.confidence,
+                  status = EXCLUDED.status,
+                  metadata_json = EXCLUDED.metadata_json,
+                  actor_id = EXCLUDED.actor_id,
+                  idempotency_key = EXCLUDED.idempotency_key,
+                  updated_at = EXCLUDED.updated_at
+                ",
+            )
+            .await?;
+        for row in rows {
+            tx.execute(
+                &stmt,
+                &[
+                    &row.template_id,
+                    &row.kind,
+                    &row.description,
+                    &row.merchant_pattern,
+                    &row.category_id,
+                    &row.account_id,
+                    &row.amount,
+                    &row.amount_lower,
+                    &row.amount_upper,
+                    &row.cadence,
+                    &row.next_due_day,
+                    &row.start_date,
+                    &row.end_date,
+                    &row.remaining_count,
+                    &row.source,
+                    &row.confidence,
+                    &row.status,
+                    &row.metadata_json,
+                    &row.actor_id,
+                    &row.idempotency_key,
+                    &row.created_at,
+                    &row.updated_at,
+                ],
+            )
+            .await?;
+        }
+        drop(stmt);
+        tx.commit().await?;
+        Ok(rows.len())
     }
 
     async fn list_forecast_templates(
         &self,
-        _kind: Option<&str>,
-        _status: Option<&str>,
+        kind: Option<&str>,
+        status: Option<&str>,
     ) -> Result<Vec<ForecastTemplateRecord>> {
-        Err(unsupported_method("list_forecast_templates"))
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT template_id, kind, description, merchant_pattern, category_id, account_id,
+                       amount, amount_lower, amount_upper, cadence, next_due_day,
+                       start_date, end_date, remaining_count, source, confidence,
+                       status, metadata_json, actor_id, idempotency_key, created_at, updated_at
+                FROM forecast_template
+                WHERE ($1::text IS NULL OR kind = $1)
+                  AND ($2::text IS NULL OR status = $2)
+                ORDER BY created_at DESC
+                ",
+                &[&kind, &status],
+            )
+            .await?;
+        rows.iter().map(forecast_template_record_from_row).collect()
     }
 
     async fn get_forecast_template(
         &self,
-        _template_id: &str,
+        template_id: &str,
     ) -> Result<Option<ForecastTemplateRecord>> {
-        Err(unsupported_method("get_forecast_template"))
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "
+                SELECT template_id, kind, description, merchant_pattern, category_id, account_id,
+                       amount, amount_lower, amount_upper, cadence, next_due_day,
+                       start_date, end_date, remaining_count, source, confidence,
+                       status, metadata_json, actor_id, idempotency_key, created_at, updated_at
+                FROM forecast_template
+                WHERE template_id = $1
+                ",
+                &[&template_id],
+            )
+            .await?;
+        row.as_ref()
+            .map(forecast_template_record_from_row)
+            .transpose()
     }
 
     async fn upcoming_forecasts(
         &self,
-        _from: NaiveDate,
-        _until: NaiveDate,
+        from: NaiveDate,
+        until: NaiveDate,
     ) -> Result<Vec<ForecastRecord>> {
-        Err(unsupported_method("upcoming_forecasts"))
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT forecast_id, due_date, description, amount, category_id, account_id,
+                       status, recurrence, actor_id, idempotency_key, metadata_json,
+                       created_at, updated_at,
+                       template_id, realized_transaction_id, realized_at
+                FROM forecast
+                WHERE LOWER(status) IN ('ativo', 'active')
+                  AND due_date IS NOT NULL
+                  AND due_date BETWEEN $1 AND $2
+                ORDER BY due_date ASC, amount DESC
+                ",
+                &[&from, &until],
+            )
+            .await?;
+        rows.iter().map(forecast_record_from_row).collect()
     }
 
     async fn list_forecasts(
         &self,
-        _status: Option<&str>,
-        _from: Option<NaiveDate>,
-        _until: Option<NaiveDate>,
+        status: Option<&str>,
+        from: Option<NaiveDate>,
+        until: Option<NaiveDate>,
     ) -> Result<Vec<ForecastRecord>> {
-        Err(unsupported_method("list_forecasts"))
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT forecast_id, due_date, description, amount, category_id, account_id,
+                       status, recurrence, actor_id, idempotency_key, metadata_json,
+                       created_at, updated_at,
+                       template_id, realized_transaction_id, realized_at
+                FROM forecast
+                WHERE ($1::text IS NULL OR status = $1)
+                  AND ($2::date IS NULL OR due_date >= $2)
+                  AND ($3::date IS NULL OR due_date <= $3)
+                ORDER BY due_date ASC NULLS FIRST, amount DESC
+                ",
+                &[&status, &from, &until],
+            )
+            .await?;
+        rows.iter().map(forecast_record_from_row).collect()
     }
 
-    async fn get_forecast(&self, _forecast_id: &str) -> Result<Option<ForecastRecord>> {
-        Err(unsupported_method("get_forecast"))
+    async fn get_forecast(&self, forecast_id: &str) -> Result<Option<ForecastRecord>> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "
+                SELECT forecast_id, due_date, description, amount, category_id, account_id,
+                       status, recurrence, actor_id, idempotency_key, metadata_json,
+                       created_at, updated_at,
+                       template_id, realized_transaction_id, realized_at
+                FROM forecast
+                WHERE forecast_id = $1
+                ",
+                &[&forecast_id],
+            )
+            .await?;
+        row.as_ref().map(forecast_record_from_row).transpose()
     }
 
-    async fn upsert_plan_scenarios(&self, _rows: &[PlanScenarioRecord]) -> Result<usize> {
-        Err(unsupported_method("upsert_plan_scenarios"))
+    async fn upsert_plan_scenarios(&self, rows: &[PlanScenarioRecord]) -> Result<usize> {
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let mut client = self.client().await?;
+        let tx = client.transaction().await?;
+        let stmt = tx
+            .prepare(
+                "
+                INSERT INTO plan_scenario (
+                  scenario_id, name, description, status, promoted_at,
+                  metadata_json, actor_id, idempotency_key, created_at, updated_at
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                ON CONFLICT (scenario_id) DO UPDATE SET
+                  name = EXCLUDED.name,
+                  description = EXCLUDED.description,
+                  status = EXCLUDED.status,
+                  promoted_at = EXCLUDED.promoted_at,
+                  metadata_json = EXCLUDED.metadata_json,
+                  actor_id = EXCLUDED.actor_id,
+                  idempotency_key = EXCLUDED.idempotency_key,
+                  updated_at = EXCLUDED.updated_at
+                ",
+            )
+            .await?;
+        for row in rows {
+            tx.execute(
+                &stmt,
+                &[
+                    &row.scenario_id,
+                    &row.name,
+                    &row.description,
+                    &row.status,
+                    &row.promoted_at,
+                    &row.metadata_json,
+                    &row.actor_id,
+                    &row.idempotency_key,
+                    &row.created_at,
+                    &row.updated_at,
+                ],
+            )
+            .await?;
+        }
+        drop(stmt);
+        tx.commit().await?;
+        Ok(rows.len())
     }
 
-    async fn list_plan_scenarios(&self, _status: Option<&str>) -> Result<Vec<PlanScenarioRecord>> {
-        Err(unsupported_method("list_plan_scenarios"))
+    async fn list_plan_scenarios(&self, status: Option<&str>) -> Result<Vec<PlanScenarioRecord>> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT scenario_id, name, description, status, promoted_at,
+                       metadata_json, actor_id, idempotency_key, created_at, updated_at
+                FROM plan_scenario
+                WHERE ($1::text IS NULL OR status = $1)
+                ORDER BY created_at DESC
+                ",
+                &[&status],
+            )
+            .await?;
+        rows.iter().map(plan_scenario_record_from_row).collect()
     }
 
-    async fn get_plan_scenario(&self, _scenario_id: &str) -> Result<Option<PlanScenarioRecord>> {
-        Err(unsupported_method("get_plan_scenario"))
+    async fn get_plan_scenario(&self, scenario_id: &str) -> Result<Option<PlanScenarioRecord>> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "
+                SELECT scenario_id, name, description, status, promoted_at,
+                       metadata_json, actor_id, idempotency_key, created_at, updated_at
+                FROM plan_scenario
+                WHERE scenario_id = $1
+                ",
+                &[&scenario_id],
+            )
+            .await?;
+        row.as_ref().map(plan_scenario_record_from_row).transpose()
     }
 
     async fn set_plan_scenario_status(
         &self,
-        _scenario_id: &str,
-        _status: &str,
-        _actor_id: &str,
+        scenario_id: &str,
+        status: &str,
+        actor_id: &str,
     ) -> Result<()> {
-        Err(unsupported_method("set_plan_scenario_status"))
+        let client = self.client().await?;
+        let now = Utc::now();
+        let promoted_at = (status == "promovido").then_some(now);
+        let updated = client
+            .execute(
+                "
+                UPDATE plan_scenario
+                SET status = $2,
+                    promoted_at = COALESCE($3, promoted_at),
+                    actor_id = $4,
+                    updated_at = $5
+                WHERE scenario_id = $1
+                ",
+                &[&scenario_id, &status, &promoted_at, &actor_id, &now],
+            )
+            .await?;
+        if updated == 0 {
+            return Err(anyhow!("Cenário não encontrado: {scenario_id}"));
+        }
+        Ok(())
     }
 
-    async fn upsert_plan_changes(&self, _rows: &[PlanChangeRecord]) -> Result<usize> {
-        Err(unsupported_method("upsert_plan_changes"))
+    async fn upsert_plan_changes(&self, rows: &[PlanChangeRecord]) -> Result<usize> {
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let mut client = self.client().await?;
+        let tx = client.transaction().await?;
+        let stmt = tx
+            .prepare(
+                "
+                INSERT INTO plan_change (
+                  change_id, scenario_id, kind, target_forecast_id, target_template_id,
+                  month, effective_from, amount, months_count, description,
+                  category_id, account_id, status, payload_json, actor_id,
+                  idempotency_key, created_at, updated_at
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+                ON CONFLICT (change_id) DO UPDATE SET
+                  scenario_id = EXCLUDED.scenario_id,
+                  kind = EXCLUDED.kind,
+                  target_forecast_id = EXCLUDED.target_forecast_id,
+                  target_template_id = EXCLUDED.target_template_id,
+                  month = EXCLUDED.month,
+                  effective_from = EXCLUDED.effective_from,
+                  amount = EXCLUDED.amount,
+                  months_count = EXCLUDED.months_count,
+                  description = EXCLUDED.description,
+                  category_id = EXCLUDED.category_id,
+                  account_id = EXCLUDED.account_id,
+                  status = EXCLUDED.status,
+                  payload_json = EXCLUDED.payload_json,
+                  actor_id = EXCLUDED.actor_id,
+                  idempotency_key = EXCLUDED.idempotency_key,
+                  updated_at = EXCLUDED.updated_at
+                ",
+            )
+            .await?;
+        for row in rows {
+            tx.execute(
+                &stmt,
+                &[
+                    &row.change_id,
+                    &row.scenario_id,
+                    &row.kind,
+                    &row.target_forecast_id,
+                    &row.target_template_id,
+                    &row.month,
+                    &row.effective_from,
+                    &row.amount,
+                    &row.months_count,
+                    &row.description,
+                    &row.category_id,
+                    &row.account_id,
+                    &row.status,
+                    &row.payload_json,
+                    &row.actor_id,
+                    &row.idempotency_key,
+                    &row.created_at,
+                    &row.updated_at,
+                ],
+            )
+            .await?;
+        }
+        drop(stmt);
+        tx.commit().await?;
+        Ok(rows.len())
     }
 
     async fn list_plan_changes(
         &self,
-        _scenario_id: &str,
-        _status: Option<&str>,
+        scenario_id: &str,
+        status: Option<&str>,
     ) -> Result<Vec<PlanChangeRecord>> {
-        Err(unsupported_method("list_plan_changes"))
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT change_id, scenario_id, kind, target_forecast_id, target_template_id,
+                       month, effective_from, amount, months_count, description,
+                       category_id, account_id, status, payload_json, actor_id,
+                       idempotency_key, created_at, updated_at
+                FROM plan_change
+                WHERE scenario_id = $1
+                  AND ($2::text IS NULL OR status = $2)
+                ORDER BY created_at ASC
+                ",
+                &[&scenario_id, &status],
+            )
+            .await?;
+        rows.iter().map(plan_change_record_from_row).collect()
     }
 
-    async fn delete_plan_change(&self, _change_id: &str) -> Result<()> {
-        Err(unsupported_method("delete_plan_change"))
+    async fn delete_plan_change(&self, change_id: &str) -> Result<()> {
+        let client = self.client().await?;
+        client
+            .execute(
+                "DELETE FROM plan_change WHERE change_id = $1",
+                &[&change_id],
+            )
+            .await?;
+        Ok(())
     }
 
-    async fn delete_plan_scenario(&self, _scenario_id: &str) -> Result<()> {
-        Err(unsupported_method("delete_plan_scenario"))
+    async fn delete_plan_scenario(&self, scenario_id: &str) -> Result<()> {
+        let mut client = self.client().await?;
+        let tx = client.transaction().await?;
+        tx.execute(
+            "DELETE FROM plan_change WHERE scenario_id = $1",
+            &[&scenario_id],
+        )
+        .await?;
+        tx.execute(
+            "DELETE FROM plan_scenario WHERE scenario_id = $1",
+            &[&scenario_id],
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn find_forecast_by_idempotency_key(
         &self,
-        _idempotency_key: &str,
+        idempotency_key: &str,
     ) -> Result<Option<ForecastRecord>> {
-        Err(unsupported_method("find_forecast_by_idempotency_key"))
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "
+                SELECT forecast_id, due_date, description, amount, category_id, account_id,
+                       status, recurrence, actor_id, idempotency_key, metadata_json,
+                       created_at, updated_at,
+                       template_id, realized_transaction_id, realized_at
+                FROM forecast
+                WHERE idempotency_key = $1
+                  AND status != 'descartado'
+                ORDER BY created_at ASC
+                LIMIT 1
+                ",
+                &[&idempotency_key],
+            )
+            .await?;
+        row.as_ref().map(forecast_record_from_row).transpose()
     }
 
     async fn get_categories(&self) -> Result<Vec<CategoryRecord>> {
@@ -656,94 +1185,383 @@ impl FinanceStore for PostgresStore {
         _lines: &[TransactionSplitLineRecord],
         _items: &[ReceiptItemRecord],
     ) -> Result<()> {
-        Err(unsupported_method("apply_transaction_split"))
+        Err(split_bigquery_only_error())
     }
 
-    async fn insert_audit_events(&self, _rows: &[AuditEvent]) -> Result<usize> {
-        Err(unsupported_method("insert_audit_events"))
+    async fn insert_audit_events(&self, rows: &[AuditEvent]) -> Result<usize> {
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let mut client = self.client().await?;
+        let tx = client.transaction().await?;
+        let stmt = tx
+            .prepare(
+                "
+                INSERT INTO audit_log (
+                  event_id, entity_type, entity_id, action, actor_id,
+                  event_timestamp, idempotency_key, diff_json
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                ON CONFLICT DO NOTHING
+                ",
+            )
+            .await?;
+        for row in rows {
+            tx.execute(
+                &stmt,
+                &[
+                    &row.event_id,
+                    &row.entity_type,
+                    &row.entity_id,
+                    &row.action,
+                    &row.actor_id,
+                    &row.event_timestamp,
+                    &row.idempotency_key,
+                    &row.diff_json,
+                ],
+            )
+            .await?;
+        }
+        drop(stmt);
+        tx.commit().await?;
+        Ok(rows.len())
     }
 
-    async fn delete_transaction(&self, _transaction_id: &str) -> Result<()> {
-        Err(unsupported_method("delete_transaction"))
+    async fn delete_transaction(&self, transaction_id: &str) -> Result<()> {
+        let client = self.client().await?;
+        let affected = client
+            .execute(
+                "DELETE FROM transactions WHERE transaction_id = $1",
+                &[&transaction_id],
+            )
+            .await?;
+        if affected == 0 {
+            return Err(anyhow!("Transação {transaction_id} não encontrada"));
+        }
+        Ok(())
     }
 
     async fn annotate_transaction(
         &self,
-        _transaction_id: &str,
-        _category_id: Option<&str>,
-        _category_source: Option<&str>,
-        _classifier_trace: Option<&str>,
-        _actor_id: &str,
-        _idempotency_key: &str,
+        transaction_id: &str,
+        category_id: Option<&str>,
+        category_source: Option<&str>,
+        classifier_trace: Option<&str>,
+        actor_id: &str,
+        idempotency_key: &str,
     ) -> Result<()> {
-        Err(unsupported_method("annotate_transaction"))
+        let client = self.client().await?;
+        let now = Utc::now();
+        let affected = client
+            .execute(
+                "
+                UPDATE transactions
+                SET category_id = COALESCE($1, category_id),
+                    category_source = COALESCE($2, category_source),
+                    classifier_trace = COALESCE($3, classifier_trace),
+                    actor_id = $4,
+                    idempotency_key = $5,
+                    updated_at = $6
+                WHERE transaction_id = $7
+                ",
+                &[
+                    &category_id,
+                    &category_source,
+                    &classifier_trace,
+                    &actor_id,
+                    &idempotency_key,
+                    &now,
+                    &transaction_id,
+                ],
+            )
+            .await?;
+        if affected == 0 {
+            return Err(anyhow!("Transação {transaction_id} não encontrada"));
+        }
+        Ok(())
     }
 
     async fn update_transaction_anatomy(
         &self,
-        _transaction_id: &str,
-        _patch: TransactionAnatomyPatch<'_>,
-        _actor_id: &str,
-        _idempotency_key: &str,
+        transaction_id: &str,
+        patch: TransactionAnatomyPatch<'_>,
+        actor_id: &str,
+        idempotency_key: &str,
     ) -> Result<()> {
-        Err(unsupported_method("update_transaction_anatomy"))
+        let client = self.client().await?;
+        let now = Utc::now();
+        let affected = client
+            .execute(
+                "
+                UPDATE transactions
+                SET description = COALESCE($1, description),
+                    merchant_name = COALESCE($2, merchant_name),
+                    purpose = COALESCE($3, purpose),
+                    classifier_trace = COALESCE($4, classifier_trace),
+                    context = COALESCE($5, context),
+                    actor_id = $6,
+                    idempotency_key = $7,
+                    updated_at = $8
+                WHERE transaction_id = $9
+                ",
+                &[
+                    &patch.description,
+                    &patch.merchant_name,
+                    &patch.purpose,
+                    &patch.classifier_trace,
+                    &patch.context,
+                    &actor_id,
+                    &idempotency_key,
+                    &now,
+                    &transaction_id,
+                ],
+            )
+            .await?;
+        if affected == 0 {
+            return Err(anyhow!("Transação {transaction_id} não encontrada"));
+        }
+        Ok(())
     }
 
     async fn set_commitment_tier(
         &self,
-        _transaction_id: &str,
-        _tier: Option<&str>,
-        _actor_id: &str,
-        _idempotency_key: &str,
+        transaction_id: &str,
+        tier: Option<&str>,
+        actor_id: &str,
+        idempotency_key: &str,
     ) -> Result<()> {
-        Err(unsupported_method("set_commitment_tier"))
+        let client = self.client().await?;
+        match tier {
+            Some(tier) => {
+                let now = Utc::now();
+                client
+                    .execute(
+                        "
+                        INSERT INTO transaction_tier (
+                          transaction_id, tier, actor_id, idempotency_key, updated_at
+                        ) VALUES ($1, $2, $3, $4, $5)
+                        ON CONFLICT (transaction_id) DO UPDATE SET
+                          tier = EXCLUDED.tier,
+                          actor_id = EXCLUDED.actor_id,
+                          idempotency_key = EXCLUDED.idempotency_key,
+                          updated_at = EXCLUDED.updated_at
+                        ",
+                        &[&transaction_id, &tier, &actor_id, &idempotency_key, &now],
+                    )
+                    .await?;
+            }
+            None => {
+                client
+                    .execute(
+                        "DELETE FROM transaction_tier WHERE transaction_id = $1",
+                        &[&transaction_id],
+                    )
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     async fn commitment_tier_overrides(&self) -> Result<Vec<(String, String)>> {
-        Err(unsupported_method("commitment_tier_overrides"))
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "SELECT transaction_id, tier FROM transaction_tier ORDER BY transaction_id ASC",
+                &[],
+            )
+            .await?;
+        rows.into_iter()
+            .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+            .collect()
     }
 
     async fn find_transactions_by_description(
         &self,
-        _query: &str,
-        _limit: usize,
+        query: &str,
+        limit: usize,
     ) -> Result<Vec<TransactionRecord>> {
-        Err(unsupported_method("find_transactions_by_description"))
+        let pattern = format!("%{}%", query.to_ascii_lowercase());
+        let limit = limit as i64;
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  transaction_id, account_id, transaction_date, raw_description, description,
+                  merchant_name, purpose, amount, tx_type, category_id,
+                  category_source, context, classifier_trace, payment_status, source,
+                  actor_id, idempotency_key, metadata_json, created_at, updated_at,
+                  enrichment_attempted_at
+                FROM v_transactions_reportable
+                WHERE LOWER(raw_description) LIKE $1
+                   OR LOWER(COALESCE(description, '')) LIKE $1
+                   OR LOWER(COALESCE(merchant_name, '')) LIKE $1
+                ORDER BY transaction_date DESC, ABS(amount_cents) DESC, transaction_id ASC
+                LIMIT $2
+                ",
+                &[&pattern, &limit],
+            )
+            .await?;
+        rows.iter().map(transaction_record_from_row).collect()
     }
 
     async fn latest_uncategorized_transactions(
         &self,
-        _limit: usize,
+        limit: usize,
     ) -> Result<Vec<TransactionRecord>> {
-        Err(unsupported_method("latest_uncategorized_transactions"))
+        let limit = limit as i64;
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  transaction_id, account_id, transaction_date, raw_description, description,
+                  merchant_name, purpose, amount, tx_type, category_id,
+                  category_source, context, classifier_trace, payment_status, source,
+                  actor_id, idempotency_key, metadata_json, created_at, updated_at,
+                  enrichment_attempted_at
+                FROM v_transactions_reportable
+                WHERE context IS NULL
+                ORDER BY transaction_date DESC, ABS(amount_cents) DESC, transaction_id ASC
+                LIMIT $1
+                ",
+                &[&limit],
+            )
+            .await?;
+        rows.iter().map(transaction_record_from_row).collect()
     }
 
-    async fn pending_human_descriptions(&self, _limit: usize) -> Result<Vec<TransactionRecord>> {
-        Err(unsupported_method("pending_human_descriptions"))
+    async fn pending_human_descriptions(&self, limit: usize) -> Result<Vec<TransactionRecord>> {
+        let limit = limit as i64;
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  transaction_id, account_id, transaction_date, raw_description, description,
+                  merchant_name, purpose, amount, tx_type, category_id,
+                  category_source, context, classifier_trace, payment_status, source,
+                  actor_id, idempotency_key, metadata_json, created_at, updated_at,
+                  enrichment_attempted_at
+                FROM v_transactions_reportable
+                WHERE (description IS NULL OR TRIM(description) = '')
+                  AND ABS(amount_cents) > 0
+                ORDER BY transaction_date DESC, ABS(amount_cents) DESC, transaction_id ASC
+                LIMIT $1
+                ",
+                &[&limit],
+            )
+            .await?;
+        rows.iter().map(transaction_record_from_row).collect()
     }
 
-    async fn pending_merchants(&self, _limit: usize) -> Result<Vec<TransactionRecord>> {
-        Err(unsupported_method("pending_merchants"))
+    async fn pending_merchants(&self, limit: usize) -> Result<Vec<TransactionRecord>> {
+        let limit = limit as i64;
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  transaction_id, account_id, transaction_date, raw_description, description,
+                  merchant_name, purpose, amount, tx_type, category_id,
+                  category_source, context, classifier_trace, payment_status, source,
+                  actor_id, idempotency_key, metadata_json, created_at, updated_at,
+                  enrichment_attempted_at
+                FROM v_transactions_reportable
+                WHERE (merchant_name IS NULL OR TRIM(merchant_name) = '')
+                  AND category_source != 'unclassified'
+                ORDER BY transaction_date DESC, ABS(amount_cents) DESC, transaction_id ASC
+                LIMIT $1
+                ",
+                &[&limit],
+            )
+            .await?;
+        rows.iter().map(transaction_record_from_row).collect()
     }
 
     async fn pending_purposes(
         &self,
-        _min_abs_amount: Decimal,
-        _limit: usize,
+        min_abs_amount: Decimal,
+        limit: usize,
     ) -> Result<Vec<TransactionRecord>> {
-        Err(unsupported_method("pending_purposes"))
+        let min_cents = (min_abs_amount.abs() * Decimal::from(100_i64))
+            .round()
+            .to_i64()
+            .unwrap_or(0);
+        let limit = limit as i64;
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  transaction_id, account_id, transaction_date, raw_description, description,
+                  merchant_name, purpose, amount, tx_type, category_id,
+                  category_source, context, classifier_trace, payment_status, source,
+                  actor_id, idempotency_key, metadata_json, created_at, updated_at,
+                  enrichment_attempted_at
+                FROM v_transactions_reportable
+                WHERE (purpose IS NULL OR TRIM(purpose) = '')
+                  AND ABS(amount_cents) >= $1
+                  AND category_id IS NOT NULL
+                ORDER BY transaction_date DESC, ABS(amount_cents) DESC, transaction_id ASC
+                LIMIT $2
+                ",
+                &[&min_cents, &limit],
+            )
+            .await?;
+        rows.iter().map(transaction_record_from_row).collect()
     }
 
     async fn count_pending_human_descriptions(&self) -> Result<i64> {
-        Err(unsupported_method("count_pending_human_descriptions"))
+        let client = self.client().await?;
+        let row = client
+            .query_one(
+                "
+                SELECT COUNT(*)
+                FROM v_transactions_reportable
+                WHERE (description IS NULL OR TRIM(description) = '')
+                  AND ABS(amount_cents) > 0
+                ",
+                &[],
+            )
+            .await?;
+        Ok(row.try_get(0)?)
     }
 
     async fn count_pending_merchants(&self) -> Result<i64> {
-        Err(unsupported_method("count_pending_merchants"))
+        let client = self.client().await?;
+        let row = client
+            .query_one(
+                "
+                SELECT COUNT(*)
+                FROM v_transactions_reportable
+                WHERE (merchant_name IS NULL OR TRIM(merchant_name) = '')
+                  AND category_source != 'unclassified'
+                ",
+                &[],
+            )
+            .await?;
+        Ok(row.try_get(0)?)
     }
 
-    async fn count_pending_purposes(&self, _min_abs_amount: Decimal) -> Result<i64> {
-        Err(unsupported_method("count_pending_purposes"))
+    async fn count_pending_purposes(&self, min_abs_amount: Decimal) -> Result<i64> {
+        let min_cents = (min_abs_amount.abs() * Decimal::from(100_i64))
+            .round()
+            .to_i64()
+            .unwrap_or(0);
+        let client = self.client().await?;
+        let row = client
+            .query_one(
+                "
+                SELECT COUNT(*)
+                FROM v_transactions_reportable
+                WHERE (purpose IS NULL OR TRIM(purpose) = '')
+                  AND ABS(amount_cents) >= $1
+                  AND category_id IS NOT NULL
+                ",
+                &[&min_cents],
+            )
+            .await?;
+        Ok(row.try_get(0)?)
     }
 
     async fn existing_transaction_ids(&self, ids: &[String]) -> Result<BTreeSet<String>> {
@@ -791,7 +1609,7 @@ impl FinanceStore for PostgresStore {
         &self,
         _transaction_id: &str,
     ) -> Result<Option<TransactionSplitDetail>> {
-        Err(unsupported_method("transaction_split_detail"))
+        Err(split_bigquery_only_error())
     }
 
     async fn clear_transaction_split(
@@ -801,11 +1619,11 @@ impl FinanceStore for PostgresStore {
         _idempotency_key: &str,
         _reason: Option<&str>,
     ) -> Result<()> {
-        Err(unsupported_method("clear_transaction_split"))
+        Err(split_bigquery_only_error())
     }
 
     async fn split_candidates(&self, _since: NaiveDate) -> Result<Vec<SplitCandidateRow>> {
-        Err(unsupported_method("split_candidates"))
+        Err(split_bigquery_only_error())
     }
 
     async fn item_prices(
@@ -813,7 +1631,7 @@ impl FinanceStore for PostgresStore {
         _query: &str,
         _since: Option<NaiveDate>,
     ) -> Result<Vec<ItemPriceRow>> {
-        Err(unsupported_method("item_prices"))
+        Err(split_bigquery_only_error())
     }
 
     async fn all_rules(&self) -> Result<Vec<RuleRecord>> {
@@ -896,73 +1714,486 @@ impl FinanceStore for PostgresStore {
         Ok(set)
     }
 
-    async fn transactions_with_context(&self, _limit: usize) -> Result<Vec<TransactionContextRow>> {
-        Err(unsupported_method("transactions_with_context"))
+    async fn transactions_with_context(&self, limit: usize) -> Result<Vec<TransactionContextRow>> {
+        let limit = limit as i64;
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  t.transaction_id,
+                  t.transaction_date,
+                  t.raw_description,
+                  t.amount,
+                  t.account_id,
+                  a.label,
+                  t.category_id,
+                  t.context,
+                  t.payment_status,
+                  t.source
+                FROM v_transactions_reportable t
+                LEFT JOIN accounts a ON a.account_id = t.account_id
+                WHERE t.context IS NOT NULL
+                  AND TRIM(t.context) <> ''
+                ORDER BY t.transaction_date DESC, ABS(t.amount) DESC, t.transaction_id ASC
+                LIMIT $1
+                ",
+                &[&limit],
+            )
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(TransactionContextRow {
+                    transaction_id: row.try_get(0)?,
+                    transaction_date: row.try_get(1)?,
+                    description: row.try_get(2)?,
+                    amount: row.try_get(3)?,
+                    account_id: row.try_get(4)?,
+                    account_label: row.try_get(5)?,
+                    category_id: row.try_get(6)?,
+                    context: row.try_get(7)?,
+                    payment_status: row.try_get(8)?,
+                    source: row.try_get(9)?,
+                })
+            })
+            .collect()
     }
 
     async fn count_transactions_with_context(&self) -> Result<i64> {
-        Err(unsupported_method("count_transactions_with_context"))
+        let client = self.client().await?;
+        let row = client
+            .query_one(
+                "
+                SELECT COUNT(*)
+                FROM v_transactions_reportable
+                WHERE context IS NOT NULL
+                  AND TRIM(context) <> ''
+                ",
+                &[],
+            )
+            .await?;
+        Ok(row.try_get(0)?)
     }
 
     async fn latest_pluggy_transaction_date(&self) -> Result<Option<NaiveDate>> {
-        Err(unsupported_method("latest_pluggy_transaction_date"))
+        let client = self.client().await?;
+        let row = client
+            .query_one(
+                "SELECT MAX(transaction_date) FROM transactions WHERE source = 'pluggy'",
+                &[],
+            )
+            .await?;
+        let value: Option<NaiveDate> = row.try_get(0)?;
+        Ok(value)
     }
 
-    async fn daily_pulse(&self, _since: NaiveDate) -> Result<Vec<DailyPulseItem>> {
-        Err(unsupported_method("daily_pulse"))
+    async fn daily_pulse(&self, since: NaiveDate) -> Result<Vec<DailyPulseItem>> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  transaction_id, transaction_date, description, amount,
+                  category_id, source, payment_status, account_id
+                FROM v_daily_pulse
+                WHERE transaction_date >= $1
+                ORDER BY transaction_date DESC, amount ASC, transaction_id ASC
+                ",
+                &[&since],
+            )
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(DailyPulseItem {
+                    transaction_id: row.try_get(0)?,
+                    transaction_date: row.try_get(1)?,
+                    description: row.try_get(2)?,
+                    amount: row.try_get(3)?,
+                    category_id: row.try_get(4)?,
+                    source: row.try_get(5)?,
+                    payment_status: row.try_get(6)?,
+                    account_id: row.try_get(7)?,
+                })
+            })
+            .collect()
     }
 
     async fn effective_transactions_window(
         &self,
-        _account_id: Option<&str>,
-        _since: NaiveDate,
-        _until: NaiveDate,
+        account_id: Option<&str>,
+        since: NaiveDate,
+        until: NaiveDate,
     ) -> Result<Vec<TransactionRecord>> {
-        Err(unsupported_method("effective_transactions_window"))
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  transaction_id, account_id, transaction_date, raw_description, description,
+                  merchant_name, purpose, amount, tx_type, category_id,
+                  category_source, context, classifier_trace, payment_status, source,
+                  actor_id, idempotency_key, metadata_json, created_at, updated_at,
+                  enrichment_attempted_at
+                FROM v_transactions_reportable
+                WHERE transaction_date >= $1
+                  AND transaction_date <= $2
+                  AND ($3::text IS NULL OR account_id = $3)
+                ORDER BY transaction_date DESC, ABS(amount_cents) DESC, transaction_id ASC
+                ",
+                &[&since, &until, &account_id],
+            )
+            .await?;
+        rows.iter().map(transaction_record_from_row).collect()
     }
 
     async fn transactions_in_date_range(
         &self,
-        _account_id: Option<&str>,
-        _from: NaiveDate,
-        _to: NaiveDate,
+        account_id: Option<&str>,
+        from: NaiveDate,
+        to: NaiveDate,
     ) -> Result<Vec<TransactionRecord>> {
-        Err(unsupported_method("transactions_in_date_range"))
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  transaction_id, account_id, transaction_date, raw_description, description,
+                  merchant_name, purpose, amount, tx_type, category_id,
+                  category_source, context, classifier_trace, payment_status, source,
+                  actor_id, idempotency_key, metadata_json, created_at, updated_at,
+                  enrichment_attempted_at
+                FROM transactions
+                WHERE transaction_date >= $1
+                  AND transaction_date <= $2
+                  AND ($3::text IS NULL OR account_id = $3)
+                ORDER BY transaction_date ASC, transaction_id ASC
+                ",
+                &[&from, &to, &account_id],
+            )
+            .await?;
+        rows.iter().map(transaction_record_from_row).collect()
     }
 
-    async fn monthly_spend(&self, _month_ref: Option<&str>) -> Result<Vec<MonthlySpendRow>> {
-        Err(unsupported_method("monthly_spend"))
+    async fn monthly_spend(&self, month_ref: Option<&str>) -> Result<Vec<MonthlySpendRow>> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT month_ref, category_id, account_id, expenses, expense_count
+                FROM v_monthly_spend
+                WHERE ($1::text IS NULL OR month_ref = $1)
+                ORDER BY month_ref DESC, expenses DESC, category_id ASC, account_id ASC
+                ",
+                &[&month_ref],
+            )
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(MonthlySpendRow {
+                    month_ref: row.try_get(0)?,
+                    category_id: row.try_get(1)?,
+                    account_id: row.try_get(2)?,
+                    expenses: row.try_get(3)?,
+                    expense_count: row.try_get(4)?,
+                })
+            })
+            .collect()
     }
 
-    async fn cashflow(&self, _months: usize) -> Result<Vec<CashflowRow>> {
-        Err(unsupported_method("cashflow"))
+    async fn cashflow(&self, months: usize) -> Result<Vec<CashflowRow>> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  TO_CHAR(t.transaction_date, 'YYYY-MM') AS month_ref,
+                  CAST(t.amount_cents AS BIGINT),
+                  COALESCE(t.category_id, '') AS category_id
+                FROM v_transactions_reportable t
+                JOIN accounts a ON a.account_id = t.account_id
+                WHERE a.account_type IN ('checking', 'bank')
+                  AND COALESCE(t.category_id, '') != 'transfer-internal'
+                ",
+                &[],
+            )
+            .await?;
+        let mut by_month: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new();
+        for row in rows {
+            let month_ref: String = row.try_get(0)?;
+            let cents: i64 = row.try_get(1)?;
+            let category_id: String = row.try_get(2)?;
+            let bucket = by_month.entry(month_ref).or_insert((0, 0, 0));
+            if cents < 0 {
+                bucket.1 += cents.abs();
+            } else if category_id == "cashback" {
+                bucket.2 += cents;
+            } else {
+                bucket.0 += cents;
+            }
+        }
+        let mut out: Vec<CashflowRow> = by_month
+            .into_iter()
+            .map(|(month_ref, (inc, exp, er))| CashflowRow {
+                month_ref,
+                income: Decimal::new(inc, 2),
+                expenses: Decimal::new(exp, 2),
+                expense_reduction: Decimal::new(er, 2),
+                net: Decimal::new(inc + er - exp, 2),
+                opening_balance: None,
+                closing_balance: None,
+            })
+            .collect();
+        out.sort_by(|a, b| b.month_ref.cmp(&a.month_ref));
+        out.truncate(months);
+        Ok(out)
     }
 
-    async fn cashflow_month(&self, _month_ref: &str) -> Result<CashflowRow> {
-        Err(unsupported_method("cashflow_month"))
+    async fn cashflow_month(&self, month_ref: &str) -> Result<CashflowRow> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  CAST(t.amount_cents AS BIGINT),
+                  COALESCE(t.category_id, '') AS category_id
+                FROM v_transactions_reportable t
+                JOIN accounts a ON a.account_id = t.account_id
+                WHERE a.account_type IN ('checking', 'bank')
+                  AND COALESCE(t.category_id, '') != 'transfer-internal'
+                  AND TO_CHAR(t.transaction_date, 'YYYY-MM') = $1
+                ",
+                &[&month_ref],
+            )
+            .await?;
+        let mut income_cents: i64 = 0;
+        let mut expense_cents: i64 = 0;
+        let mut reduction_cents: i64 = 0;
+        for row in rows {
+            let cents: i64 = row.try_get(0)?;
+            let category_id: String = row.try_get(1)?;
+            if cents < 0 {
+                expense_cents += cents.abs();
+            } else if category_id == "cashback" {
+                reduction_cents += cents;
+            } else {
+                income_cents += cents;
+            }
+        }
+
+        let target_month_start = NaiveDate::parse_from_str(&format!("{month_ref}-01"), "%Y-%m-%d")
+            .with_context(|| format!("month_ref inválido: {month_ref} (esperado YYYY-MM)"))?;
+        let opening_anchor = target_month_start
+            .checked_sub_days(Days::new(1))
+            .context("Falha ao calcular dia anterior ao início do mês")?;
+        let closing_anchor = last_day_of_target_month(target_month_start, Utc::now().date_naive())?;
+
+        let opening = self.checking_balance_at(opening_anchor).await?;
+        let closing = self.checking_balance_at(closing_anchor).await?;
+
+        Ok(CashflowRow {
+            month_ref: month_ref.to_string(),
+            income: Decimal::new(income_cents, 2),
+            expenses: Decimal::new(expense_cents, 2),
+            expense_reduction: Decimal::new(reduction_cents, 2),
+            net: Decimal::new(income_cents + reduction_cents - expense_cents, 2),
+            opening_balance: opening.map(|b| b.balance),
+            closing_balance: closing.map(|b| b.balance),
+        })
     }
 
     async fn cashflow_reportable(&self) -> Result<Vec<CashflowRow>> {
-        Err(unsupported_method("cashflow_reportable"))
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT month_ref, income, expenses, expense_reduction, net
+                FROM v_cashflow
+                ORDER BY month_ref ASC
+                ",
+                &[],
+            )
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(CashflowRow {
+                    month_ref: row.try_get(0)?,
+                    income: row.try_get(1)?,
+                    expenses: row.try_get(2)?,
+                    expense_reduction: row.try_get(3)?,
+                    net: row.try_get(4)?,
+                    opening_balance: None,
+                    closing_balance: None,
+                })
+            })
+            .collect()
     }
 
-    async fn checking_balance_at(&self, _target: NaiveDate) -> Result<Option<CheckingBalance>> {
-        Err(unsupported_method("checking_balance_at"))
+    async fn checking_balance_at(&self, target: NaiveDate) -> Result<Option<CheckingBalance>> {
+        let client = self.client().await?;
+        let account_rows = client
+            .query(
+                "
+                SELECT account_id
+                FROM accounts
+                WHERE account_type IN ('checking', 'bank')
+                ORDER BY account_id
+                ",
+                &[],
+            )
+            .await?;
+        let account_ids: Vec<String> = account_rows
+            .into_iter()
+            .map(|row| row.try_get(0))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        if account_ids.is_empty() {
+            return Ok(Some(CheckingBalance {
+                balance: Decimal::ZERO,
+                accounts_considered: 0,
+                snapshot_anchor_date: None,
+            }));
+        }
+
+        let mut total_cents: i64 = 0;
+        let mut latest_anchor: Option<NaiveDate> = None;
+
+        for account_id in &account_ids {
+            let anchor = client
+                .query_opt(
+                    "
+                    SELECT snapshot_date, balance
+                    FROM account_snapshots
+                    WHERE account_id = $1
+                      AND snapshot_date <= $2
+                    ORDER BY snapshot_date DESC, created_at DESC
+                    LIMIT 1
+                    ",
+                    &[account_id, &target],
+                )
+                .await?;
+            let Some(anchor) = anchor else {
+                return Ok(None);
+            };
+            let anchor_date: NaiveDate = anchor.try_get(0)?;
+            let snapshot_balance: Option<Decimal> = anchor.try_get(1)?;
+            let snapshot_cents = decimal_to_cents(snapshot_balance.unwrap_or(Decimal::ZERO))?;
+
+            let delta_row = client
+                .query_one(
+                    "
+                    SELECT CAST(COALESCE(SUM(amount_cents), 0) AS BIGINT)
+                    FROM v_transactions_reportable
+                    WHERE account_id = $1
+                      AND transaction_date > $2
+                      AND transaction_date <= $3
+                    ",
+                    &[account_id, &anchor_date, &target],
+                )
+                .await?;
+            let delta_cents: i64 = delta_row.try_get(0)?;
+
+            total_cents = total_cents
+                .checked_add(snapshot_cents)
+                .and_then(|value| value.checked_add(delta_cents))
+                .context("Overflow ao agregar saldo de contas correntes")?;
+            latest_anchor = Some(match latest_anchor {
+                Some(prev) if prev > anchor_date => prev,
+                _ => anchor_date,
+            });
+        }
+
+        Ok(Some(CheckingBalance {
+            balance: Decimal::new(total_cents, 2),
+            accounts_considered: account_ids.len(),
+            snapshot_anchor_date: latest_anchor,
+        }))
     }
 
     async fn forecast_vs_actual(
         &self,
-        _month_ref: Option<&str>,
+        month_ref: Option<&str>,
     ) -> Result<Vec<ForecastVsActualRow>> {
-        Err(unsupported_method("forecast_vs_actual"))
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  forecast_id,
+                  month_ref,
+                  due_date,
+                  description,
+                  account_id,
+                  category_id,
+                  forecast_amount,
+                  actual_amount,
+                  variance,
+                  status
+                FROM v_forecast_vs_actual
+                WHERE ($1::text IS NULL OR month_ref = $1)
+                ORDER BY month_ref DESC, due_date ASC, description ASC
+                ",
+                &[&month_ref],
+            )
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(ForecastVsActualRow {
+                    forecast_id: row.try_get(0)?,
+                    month_ref: row.try_get(1)?,
+                    due_date: row.try_get(2)?,
+                    description: row.try_get(3)?,
+                    account_id: row.try_get(4)?,
+                    category_id: row.try_get(5)?,
+                    forecast_amount: row.try_get(6)?,
+                    actual_amount: row.try_get(7)?,
+                    variance: row.try_get(8)?,
+                    status: row.try_get(9)?,
+                })
+            })
+            .collect()
     }
 
-    async fn card_summary(&self, _month_ref: Option<&str>) -> Result<Vec<CardSummaryRow>> {
-        Err(unsupported_method("card_summary"))
+    async fn card_summary(&self, month_ref: Option<&str>) -> Result<Vec<CardSummaryRow>> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  month_ref,
+                  account_id,
+                  total_charges,
+                  open_amount,
+                  installments_future,
+                  transaction_count
+                FROM v_card_summary
+                WHERE ($1::text IS NULL OR month_ref = $1)
+                ORDER BY month_ref DESC, total_charges DESC, account_id ASC
+                ",
+                &[&month_ref],
+            )
+            .await?;
+        rows.into_iter().map(card_summary_row_from_row).collect()
     }
 
     async fn cards_open_now(&self) -> Result<Vec<CardSummaryRow>> {
-        Err(unsupported_method("cards_open_now"))
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  month_ref,
+                  account_id,
+                  total_charges,
+                  open_amount,
+                  installments_future,
+                  transaction_count
+                FROM v_card_open_now
+                ORDER BY account_id ASC
+                ",
+                &[],
+            )
+            .await?;
+        rows.into_iter().map(card_summary_row_from_row).collect()
     }
 
     async fn audit_duplicate_transactions(&self) -> Result<Vec<DuplicateTransactionGroup>> {
@@ -1007,24 +2238,174 @@ impl FinanceStore for PostgresStore {
 
     async fn card_closed_transactions(
         &self,
-        _month_ref: Option<&str>,
+        month_ref: Option<&str>,
     ) -> Result<Vec<CardClosedTransactionRow>> {
-        Err(unsupported_method("card_closed_transactions"))
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  TO_CHAR(t.transaction_date, 'YYYY-MM') AS month_ref,
+                  t.account_id,
+                  t.transaction_id,
+                  t.transaction_date,
+                  t.raw_description,
+                  COALESCE(t.description, t.merchant_name, t.raw_description),
+                  t.amount,
+                  t.category_id,
+                  t.payment_status,
+                  t.metadata_json
+                FROM v_transactions_reportable t
+                JOIN accounts a ON a.account_id = t.account_id
+                WHERE a.account_type = 'credit'
+                  AND NOT (
+                    t.amount_cents > 0
+                    AND LOWER(t.raw_description) LIKE '%pagamento recebido%'
+                  )
+                  AND COALESCE(t.category_id, '') NOT IN (
+                    SELECT category_id FROM internal_categories
+                  )
+                  AND (
+                    $1::text IS NULL
+                    OR TO_CHAR(t.transaction_date, 'YYYY-MM') = $1
+                  )
+                ORDER BY t.transaction_date DESC, ABS(t.amount_cents) DESC, t.transaction_id ASC
+                ",
+                &[&month_ref],
+            )
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(CardClosedTransactionRow {
+                    month_ref: row.try_get(0)?,
+                    account_id: row.try_get(1)?,
+                    transaction_id: row.try_get(2)?,
+                    transaction_date: row.try_get(3)?,
+                    label: row.try_get(4)?,
+                    description: row.try_get(5)?,
+                    amount: row.try_get(6)?,
+                    category_id: row.try_get(7)?,
+                    payment_status: row.try_get(8)?,
+                    metadata_json: row.try_get(9)?,
+                })
+            })
+            .collect()
     }
 
     async fn card_reportable_transactions(
         &self,
-        _month_ref: Option<&str>,
+        month_ref: Option<&str>,
     ) -> Result<Vec<CardClosedTransactionRow>> {
-        Err(unsupported_method("card_reportable_transactions"))
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  TO_CHAR(t.transaction_date, 'YYYY-MM') AS month_ref,
+                  t.account_id,
+                  t.transaction_id,
+                  t.transaction_date,
+                  t.display_label,
+                  COALESCE(t.description, t.merchant_name, t.raw_description),
+                  ABS(t.amount),
+                  t.category_id,
+                  t.payment_status,
+                  t.metadata_json
+                FROM v_transactions_reportable t
+                JOIN accounts a ON a.account_id = t.account_id
+                WHERE a.account_type = 'credit'
+                  AND t.amount_cents < 0
+                  AND COALESCE(t.category_id, '') NOT IN (
+                    SELECT category_id FROM internal_categories
+                  )
+                  AND (
+                    $1::text IS NULL
+                    OR TO_CHAR(t.transaction_date, 'YYYY-MM') = $1
+                  )
+                ORDER BY t.transaction_date DESC, ABS(t.amount_cents) DESC, t.transaction_id ASC
+                ",
+                &[&month_ref],
+            )
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(CardClosedTransactionRow {
+                    month_ref: row.try_get(0)?,
+                    account_id: row.try_get(1)?,
+                    transaction_id: row.try_get(2)?,
+                    transaction_date: row.try_get(3)?,
+                    label: row.try_get(4)?,
+                    description: row.try_get(5)?,
+                    amount: row.try_get(6)?,
+                    category_id: row.try_get(7)?,
+                    payment_status: row.try_get(8)?,
+                    metadata_json: row.try_get(9)?,
+                })
+            })
+            .collect()
     }
 
-    async fn uncategorized(&self, _limit: usize) -> Result<Vec<UncategorizedRow>> {
-        Err(unsupported_method("uncategorized"))
+    async fn uncategorized(&self, limit: usize) -> Result<Vec<UncategorizedRow>> {
+        let limit = limit as i64;
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  t.transaction_id,
+                  t.transaction_date,
+                  t.display_label,
+                  t.amount,
+                  t.account_id,
+                  a.label,
+                  t.tx_type,
+                  t.category_source,
+                  t.payment_status,
+                  t.source,
+                  t.metadata_json
+                FROM v_transactions_reportable t
+                LEFT JOIN accounts a ON a.account_id = t.account_id
+                WHERE t.category_id IS NULL
+                   OR t.category_source IN ('unclassified', 'fallback')
+                ORDER BY t.transaction_date DESC, ABS(t.amount) DESC, t.transaction_id ASC
+                LIMIT $1
+                ",
+                &[&limit],
+            )
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(UncategorizedRow {
+                    transaction_id: row.try_get(0)?,
+                    transaction_date: row.try_get(1)?,
+                    description: row.try_get(2)?,
+                    amount: row.try_get(3)?,
+                    account_id: row.try_get(4)?,
+                    account_label: row.try_get(5)?,
+                    tx_type: row.try_get(6)?,
+                    category_source: row.try_get(7)?,
+                    payment_status: row.try_get(8)?,
+                    source: row.try_get(9)?,
+                    metadata_json: row.try_get(10)?,
+                })
+            })
+            .collect()
     }
 
     async fn count_uncategorized(&self) -> Result<i64> {
-        Err(unsupported_method("count_uncategorized"))
+        let client = self.client().await?;
+        let row = client
+            .query_one(
+                "
+                SELECT COUNT(*)
+                FROM v_transactions_reportable
+                WHERE category_id IS NULL
+                   OR category_source IN ('unclassified', 'fallback')
+                ",
+                &[],
+            )
+            .await?;
+        Ok(row.try_get(0)?)
     }
 
     async fn count_rows(&self, table: &str) -> Result<i64> {
@@ -1197,40 +2578,199 @@ impl FinanceStore for PostgresStore {
 
     async fn transactions_on_date(
         &self,
-        _date: NaiveDate,
-        _account_id: &str,
-        _exclude_id: &str,
+        date: NaiveDate,
+        account_id: &str,
+        exclude_id: &str,
     ) -> Result<Vec<crate::enrichment::types::ContextTx>> {
-        Err(unsupported_method("transactions_on_date"))
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  raw_description,
+                  amount,
+                  metadata_json,
+                  CASE
+                    WHEN (metadata_json -> 'raw' ->> 'order') ~ '^-?[0-9]+$'
+                    THEN (metadata_json -> 'raw' ->> 'order')::bigint
+                    ELSE NULL
+                  END AS pluggy_order
+                FROM transactions
+                WHERE transaction_date = $1
+                  AND account_id = $2
+                  AND transaction_id != $3
+                ORDER BY pluggy_order ASC NULLS LAST, raw_description ASC
+                ",
+                &[&date, &account_id, &exclude_id],
+            )
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                let metadata_json: Value = row.try_get(2)?;
+                let pluggy_category =
+                    crate::enrichment::context::extract_pluggy_category(&metadata_json);
+                Ok(crate::enrichment::types::ContextTx {
+                    description: row.try_get(0)?,
+                    amount: row.try_get(1)?,
+                    pluggy_category,
+                    order: row.try_get(3)?,
+                })
+            })
+            .collect()
     }
 
     async fn similar_transactions(
         &self,
-        _keyword: &str,
-        _exclude_id: &str,
-        _only_uncategorized: bool,
+        keyword: &str,
+        exclude_id: &str,
+        only_uncategorized: bool,
     ) -> Result<Vec<TransactionRecord>> {
-        Err(unsupported_method("similar_transactions"))
+        let pattern = format!("%{}%", keyword.to_ascii_lowercase());
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  transaction_id, account_id, transaction_date, raw_description, description,
+                  merchant_name, purpose, amount, tx_type, category_id,
+                  category_source, context, classifier_trace, payment_status, source,
+                  actor_id, idempotency_key, metadata_json, created_at, updated_at,
+                  enrichment_attempted_at
+                FROM transactions
+                WHERE LOWER(raw_description) LIKE $1
+                  AND transaction_id != $2
+                  AND (
+                    NOT $3::boolean
+                    OR category_id IS NULL
+                    OR category_source IN ('unclassified', 'fallback', 'pluggy')
+                  )
+                ORDER BY transaction_date DESC, transaction_id ASC
+                ",
+                &[&pattern, &exclude_id, &only_uncategorized],
+            )
+            .await?;
+        rows.iter().map(transaction_record_from_row).collect()
     }
 
     async fn mark_enrichment_attempted(
         &self,
-        _transaction_id: &str,
-        _actor_id: &str,
-        _idempotency_key: &str,
+        transaction_id: &str,
+        actor_id: &str,
+        idempotency_key: &str,
     ) -> Result<()> {
-        Err(unsupported_method("mark_enrichment_attempted"))
+        let client = self.client().await?;
+        let now = Utc::now();
+        let affected = client
+            .execute(
+                "
+                UPDATE transactions
+                SET enrichment_attempted_at = $1
+                WHERE transaction_id = $2
+                ",
+                &[&now, &transaction_id],
+            )
+            .await?;
+        if affected == 0 {
+            return Err(anyhow!("Transação {transaction_id} não encontrada"));
+        }
+        let event_id = uuid::Uuid::now_v7().to_string();
+        let entity_type = "transaction";
+        let action = "enrich_attempted";
+        let diff_json = serde_json::json!({
+            "enrichment_attempted_at": now.to_rfc3339(),
+        });
+        client
+            .execute(
+                "
+                INSERT INTO audit_log (
+                  event_id, entity_type, entity_id, action, actor_id,
+                  event_timestamp, idempotency_key, diff_json
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                ON CONFLICT DO NOTHING
+                ",
+                &[
+                    &event_id,
+                    &entity_type,
+                    &transaction_id,
+                    &action,
+                    &actor_id,
+                    &now,
+                    &idempotency_key,
+                    &diff_json,
+                ],
+            )
+            .await?;
+        Ok(())
     }
 
     async fn find_anatomy_donors(
         &self,
-        _merchant_name: &str,
-        _exclude_id: &str,
+        merchant_name: &str,
+        exclude_id: &str,
     ) -> Result<Vec<TransactionRecord>> {
-        Err(unsupported_method("find_anatomy_donors"))
+        let normalized = merchant_name.trim().to_lowercase();
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  transaction_id, account_id, transaction_date, raw_description, description,
+                  merchant_name, purpose, amount, tx_type, category_id,
+                  category_source, context, classifier_trace, payment_status, source,
+                  actor_id, idempotency_key, metadata_json, created_at, updated_at,
+                  enrichment_attempted_at
+                FROM transactions
+                WHERE LOWER(TRIM(COALESCE(
+                  NULLIF(TRIM(merchant_name), ''),
+                  NULLIF(TRIM(raw_description), '')
+                ))) = $1
+                  AND transaction_id != $2
+                  AND (
+                    NULLIF(TRIM(COALESCE(description, '')), '') IS NOT NULL
+                    OR NULLIF(TRIM(COALESCE(purpose, '')), '') IS NOT NULL
+                    OR (
+                      NULLIF(TRIM(COALESCE(category_id, '')), '') IS NOT NULL
+                      AND category_source IN ('manual', 'enriched:user')
+                    )
+                  )
+                ORDER BY transaction_date DESC
+                LIMIT 20
+                ",
+                &[&normalized, &exclude_id],
+            )
+            .await?;
+        rows.iter().map(transaction_record_from_row).collect()
     }
 
-    async fn replicable_anatomy_candidates(&self, _limit: usize) -> Result<Vec<TransactionRecord>> {
-        Err(unsupported_method("replicable_anatomy_candidates"))
+    async fn replicable_anatomy_candidates(&self, limit: usize) -> Result<Vec<TransactionRecord>> {
+        let limit = limit as i64;
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "
+                SELECT
+                  transaction_id, account_id, transaction_date, raw_description, description,
+                  merchant_name, purpose, amount, tx_type, category_id,
+                  category_source, context, classifier_trace, payment_status, source,
+                  actor_id, idempotency_key, metadata_json, created_at, updated_at,
+                  enrichment_attempted_at
+                FROM transactions
+                WHERE COALESCE(
+                  NULLIF(TRIM(merchant_name), ''),
+                  NULLIF(TRIM(raw_description), '')
+                ) IS NOT NULL
+                  AND (
+                    description IS NULL OR TRIM(description) = ''
+                    OR purpose IS NULL OR TRIM(purpose) = ''
+                    OR category_id IS NULL OR TRIM(category_id) = ''
+                    OR category_source IN ('unclassified', 'fallback', 'pluggy')
+                  )
+                ORDER BY transaction_date DESC, ABS(amount_cents) DESC, transaction_id ASC
+                LIMIT $1
+                ",
+                &[&limit],
+            )
+            .await?;
+        rows.iter().map(transaction_record_from_row).collect()
     }
 }
