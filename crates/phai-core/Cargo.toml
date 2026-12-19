@@ -59,3 +59,8 @@ required-features = ["test-support"]
 name = "postgres_migrations"
 path = "tests/postgres_migrations.rs"
 required-features = ["test-support"]
+
+[[test]]
+name = "store_parity"
+path = "tests/store_parity.rs"
+required-features = ["test-support"]
