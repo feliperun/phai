@@ -159,6 +159,16 @@ fn bridge_identity_response(config: &AppConfig) -> BridgeIdentityResponse {
                     .unwrap_or_default()
             ),
         ),
+        BackendKind::Postgres => (
+            "postgres",
+            format!(
+                "postgres:{}",
+                config
+                    .effective_database_url()
+                    .map(|url| phai_core::config::mask_database_url(&url))
+                    .unwrap_or_default()
+            ),
+        ),
     };
     let digest = Sha256::digest(material.as_bytes());
     BridgeIdentityResponse {

@@ -10,7 +10,7 @@ use crate::splits::{
     ItemPriceRow, ReceiptItemRecord, SplitCandidateRow, TransactionSplitDetail,
     TransactionSplitLineRecord, TransactionSplitRecord,
 };
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
@@ -387,5 +387,14 @@ pub async fn open_store(config: &AppConfig) -> Result<Box<dyn FinanceStore>> {
             bigquery::BigQueryStore::new(config.clone()).await?,
         )),
         BackendKind::Local => Ok(Box::new(local::LocalStore::new(config.clone())?)),
+        BackendKind::Postgres => {
+            let url = config
+                .effective_database_url()
+                .context("database_url não configurado para backend postgres")?;
+            let masked = crate::config::mask_database_url(&url);
+            let store = postgres::PostgresStore::new(&url)
+                .with_context(|| format!("Falha ao abrir store Postgres em {masked}"))?;
+            Ok(Box::new(store))
+        }
     }
 }
