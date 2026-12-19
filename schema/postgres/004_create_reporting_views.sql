@@ -45,6 +45,8 @@ FROM forecast f
 LEFT JOIN transactions t ON 1 = 1
 GROUP BY 1, 2, 3, 4, 5, 6, 7, 10;
 
+DROP VIEW IF EXISTS v_card_summary;
+
 CREATE OR REPLACE VIEW v_card_summary AS
 SELECT
   to_char(t.transaction_date, 'YYYY-MM') AS month_ref,
