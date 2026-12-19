@@ -1599,8 +1599,7 @@ async fn postgres_splits_apply_detail_route_and_clear() {
                 "quantity": "1",
                 "unit": "un",
                 "unitPrice": "10.00",
-                "totalPrice": "10.00",
-                "splitLineIndex": 0
+                "totalPrice": "10.00"
             }
         ]
     }))
