@@ -4,6 +4,11 @@ use phai_core::test_support::postgres::PostgresCluster;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+type ColumnSpec = (&'static str, &'static str, &'static str);
+type TableSpec = (&'static str, &'static str, &'static [ColumnSpec]);
+type ForeignKeySpec = (&'static str, &'static str, &'static str);
+type ForeignKeyTableSpec = (&'static str, &'static [ForeignKeySpec]);
+
 fn schema_dir(backend: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -182,7 +187,7 @@ async fn postgres_migrations_split_and_receipt_tables_match_bigquery_columns() {
         let _ = connection.await;
     });
 
-    let expected_tables: [(&str, &str, &[(&str, &str, &str)]); 4] = [
+    let expected_tables: [TableSpec; 4] = [
         (
             "transaction_splits",
             "split_id",
@@ -310,7 +315,7 @@ async fn postgres_migrations_split_and_receipt_tables_match_bigquery_columns() {
         assert_eq!(pk, [expected_pk.to_string()], "primary key for {table}");
     }
 
-    let expected_foreign_keys: [(&str, &[(&str, &str, &str)]); 4] = [
+    let expected_foreign_keys: [ForeignKeyTableSpec; 4] = [
         (
             "transaction_splits",
             &[("parent_transaction_id", "transactions", "transaction_id")],
