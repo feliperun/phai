@@ -49,3 +49,6 @@ dist-desktop/
 .neon
 node_modules/
 .env.local
+
+# faberun run state
+.runs/
