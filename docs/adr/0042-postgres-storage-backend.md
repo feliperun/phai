@@ -2,7 +2,7 @@
 type: ADR
 id: "0042"
 title: "Postgres storage backend as the single end-state database"
-status: active
+status: superseded  # in part by ADR-0043
 date: 2026-12-19
 ---
 

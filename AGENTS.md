@@ -85,14 +85,14 @@ CI mirrors this and runs on every PR (`.github/workflows/ci.yml`).
 - **All monetary amounts use `rust_decimal::Decimal`. Never `f64`, never `f32`.** Parse from strings, serialize via the `serde` feature.
 - SQL parameters are **bound**, never string-interpolated. The only exception is table identifiers validated against the allowlist in `storage::mod::validate_table_name`.
 - Every write operation emits an `AuditEvent` (see [docs/ABSTRACTIONS.md](docs/ABSTRACTIONS.md#audit-events)).
-- New migrations are **idempotent** and land in `schema/postgres/` as well as `schema/sqlite/` and `schema/bigquery/` in the same commit (see [ADR-0042](docs/adr/0042-postgres-storage-backend.md)). Numbering is monotonic and shared.
+- New migrations are **idempotent** and land **only in `schema/postgres/`** in the same commit as the code that needs them (see [ADR-0043](docs/adr/0043-postgres-only-persistence.md)); SQLite and BigQuery are retired. Numbering is monotonic.
 - No `#[allow(...)]` to silence clippy. Fix the code.
 
 ### Migrations
 
 - Idempotent by construction: `CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE VIEW`, guarded backfills.
-- The same numeric prefix exists in `schema/sqlite/`, `schema/bigquery/` and `schema/postgres/`; semantics must match. If a feature is backend-specific (rare), explain why in the migration header comment.
-- During the transition to Postgres (ADR-0042), every new migration lands in `schema/postgres/` as well as the two existing trees, written for PostgreSQL 17 (`NUMERIC`, `DATE`/`TIMESTAMPTZ`, `JSONB`, `BOOLEAN`).
+- Single-tree migration rule (ADR-0043): every new migration lands **only in `schema/postgres/`**, after the highest existing Postgres migration number. Do not add migrations to `schema/sqlite/` or `schema/bigquery/`; those trees are retired.
+- Postgres migrations are written for PostgreSQL 17 (`NUMERIC`, `DATE`/`TIMESTAMPTZ`, `JSONB`, `BOOLEAN`).
 - Embedded into the binary at compile time via `include_str!`. After adding a file, also register it in `crates/phai-core/src/migrations.rs`.
 
 ### Code health gate — Sentrux (mandatory)
@@ -146,7 +146,7 @@ Before merging or releasing, confirm:
 - [ ] `sentrux check .` passes; `sentrux gate .` shows no degradation on touched files.
 - [ ] CI is green on the PR (`.github/workflows/ci.yml`).
 - [ ] If a write path changed: an `AuditEvent` is emitted and the schema accepts it.
-- [ ] If a migration was added: it exists in `schema/sqlite/`, `schema/bigquery/` and `schema/postgres/`, all are idempotent, and `migrations.rs` includes it.
+- [ ] If a migration was added: it exists only in `schema/postgres/`, is idempotent, and `migrations.rs` includes it.
 - [ ] If a public CLI flag, subcommand, or report changed: `README.md` is updated.
 - [ ] If a structural decision was made: an ADR is in `docs/adr/` and the index in `docs/adr/README.md` is updated.
 - [ ] No personal counterparties, account labels, or statement fingerprints in shared code (`grep` your diff before pushing).
@@ -177,7 +177,7 @@ crates/
 schema/
   sqlite/         SQLite migrations (local backend)
   bigquery/       BigQuery migrations (production backend)
-  postgres/       Postgres migrations (target backend, ADR-0042)
+  postgres/       Postgres migrations (single persistence, ADR-0043)
 integrations/
   openclaw/       AI assistant skill + wrapper
 docs/
