@@ -49,3 +49,8 @@ zeroize.workspace = true
 serial_test.workspace = true
 tempfile.workspace = true
 wiremock = "0.6"
+
+[[test]]
+name = "postgres_store"
+path = "tests/postgres_store.rs"
+required-features = ["test-support"]

@@ -32,3 +32,4 @@ pub use models::{
     PlanChangeKind, PlanChangeRecord, PlanScenarioRecord, RuleRecord, RuntimeMetadata,
     TransactionRecord, UncategorizedRow,
 };
+pub use storage::postgres::PostgresStore;

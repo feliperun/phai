@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 
 pub mod bigquery;
 pub mod local;
+pub mod postgres;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TransactionAnatomyPatch<'a> {
