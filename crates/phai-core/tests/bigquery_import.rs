@@ -1,12 +1,22 @@
 #![cfg(feature = "test-support")]
 
+use chrono::{DateTime, TimeZone, Utc};
+use phai_core::import::bigquery::{
+    import_source, import_source_with_batch_size, LATEST_SCHEMA_VERSION,
+};
 use phai_core::import::mapping::{
     check_live_columns, mapping_for_table, ColumnTarget, TABLE_MAPPINGS,
 };
 use phai_core::import::source::{ImportSource, MemoryImportSource, SourceRow};
+use phai_core::storage::postgres::PostgresStore;
+use phai_core::storage::FinanceStore;
+use phai_core::test_support::postgres::PostgresCluster;
+use rust_decimal::Decimal;
+use serde_json::json;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 const BIGQUERY_SCHEMA_FILES: &[&str] = &[
     "001_initial.sql",
@@ -181,6 +191,374 @@ fn mapping_columns(table: &str) -> Vec<String> {
         .iter()
         .map(|column| column.source_column.to_string())
         .collect()
+}
+
+fn source_row(entries: &[(&str, Option<&str>)]) -> SourceRow {
+    entries
+        .iter()
+        .map(|(column, value)| ((*column).to_string(), value.map(str::to_string)))
+        .collect()
+}
+
+async fn postgres_schema_versions(store: &PostgresStore) -> Vec<String> {
+    let schema_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schema/postgres");
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&schema_dir)
+        .unwrap_or_else(|error| panic!("read {}: {error}", schema_dir.display()))
+        .map(|entry| entry.expect("schema entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "sql"))
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty(), "no Postgres migrations found");
+    let mut versions = Vec::new();
+    for path in paths {
+        let sql = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        store
+            .apply_sql(&sql)
+            .await
+            .unwrap_or_else(|error| panic!("apply {}: {error}", path.display()));
+        let version = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .expect("migration file name")
+            .to_string();
+        versions.push(version);
+    }
+    versions
+}
+
+async fn record_versions(store: &PostgresStore, versions: &[String]) {
+    for version in versions {
+        store
+            .record_migration(version)
+            .await
+            .unwrap_or_else(|error| panic!("record {version}: {error}"));
+    }
+}
+
+async fn connect(
+    cluster: &PostgresCluster,
+) -> (tokio_postgres::Client, tokio::task::JoinHandle<()>) {
+    let (client, connection) = tokio_postgres::connect(cluster.url(), tokio_postgres::NoTls)
+        .await
+        .expect("connect to throwaway Postgres cluster");
+    let connection_task = tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    (client, connection_task)
+}
+
+fn account_source_row(account_id: &str) -> SourceRow {
+    source_row(&[
+        ("account_id", Some(account_id)),
+        ("owner", Some("synthetic-owner")),
+        ("account_type", Some("checking")),
+        ("bank", Some("synthetic-bank")),
+        ("label", Some("Synthetic account")),
+        ("pluggy_account_id", Some("pluggy-synthetic")),
+        ("pluggy_item_id", Some("item-synthetic")),
+        ("status", Some("active")),
+        ("actor_id", Some("actor-account")),
+        ("idempotency_key", Some(account_id)),
+        ("metadata_json", Some("{}")),
+        ("created_at", Some("2026-01-02T03:04:05Z")),
+        ("updated_at", Some("2026-01-03T04:05:06Z")),
+    ])
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bigquery_import_decimal_money_round_trip_is_exact() {
+    let cluster = PostgresCluster::start().expect("start throwaway Postgres cluster");
+    let store = PostgresStore::new(cluster.url()).expect("create PostgresStore");
+    let versions = postgres_schema_versions(&store).await;
+    assert_eq!(
+        versions.last().map(String::as_str),
+        Some(LATEST_SCHEMA_VERSION),
+        "latest Postgres migration must match the importer's required version"
+    );
+    record_versions(&store, &versions).await;
+
+    let exact_amount = "1234567890123456.78";
+    assert_ne!(
+        exact_amount
+            .parse::<f64>()
+            .map(|value| format!("{value:.2}"))
+            .unwrap_or_default(),
+        exact_amount,
+        "fixture must have more precision than an f64 can round-trip"
+    );
+
+    let source = MemoryImportSource::new().with_table(
+        "forecast",
+        mapping_columns("forecast"),
+        vec![source_row(&[
+            ("forecast_id", Some("fc-decimal-exact")),
+            ("due_date", Some("2026-03-15")),
+            ("description", Some("Synthetic exact decimal forecast")),
+            ("amount", Some(exact_amount)),
+            ("status", Some("ativo")),
+            ("actor_id", Some("actor-decimal")),
+            ("idempotency_key", Some("forecast:fc-decimal-exact")),
+            ("metadata_json", Some("{}")),
+            ("created_at", Some("2026-01-02T03:04:05Z")),
+            ("updated_at", Some("2026-01-02T03:04:05Z")),
+        ])],
+    );
+
+    let report = import_source(&source, cluster.url())
+        .await
+        .expect("import exact decimal forecast");
+    assert_eq!(report.rows, 1);
+
+    let (client, connection_task) = connect(&cluster).await;
+    let row = client
+        .query_one(
+            "SELECT amount::text, actor_id FROM forecast WHERE forecast_id = $1",
+            &[&"fc-decimal-exact"],
+        )
+        .await
+        .expect("read imported forecast");
+    let stored_text: String = row.get(0);
+    let stored_amount = Decimal::from_str(&stored_text).expect("parse stored decimal");
+    assert_eq!(
+        stored_amount,
+        Decimal::from_str(exact_amount).expect("parse fixture decimal"),
+        "NUMERIC money must arrive exact, not through an f64"
+    );
+    assert_eq!(stored_text, exact_amount);
+    let actor_id: String = row.get(1);
+    assert_eq!(actor_id, "actor-decimal");
+
+    drop(client);
+    connection_task.abort();
+    let _ = connection_task.await;
+    drop(store);
+    drop(cluster);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bigquery_import_refuses_target_schema_version_not_latest() {
+    let cluster = PostgresCluster::start().expect("start throwaway Postgres cluster");
+    let store = PostgresStore::new(cluster.url()).expect("create PostgresStore");
+    let versions = postgres_schema_versions(&store).await;
+    for version in &versions {
+        if version != LATEST_SCHEMA_VERSION {
+            store
+                .record_migration(version)
+                .await
+                .unwrap_or_else(|error| panic!("record {version}: {error}"));
+        }
+    }
+
+    let source = MemoryImportSource::new().with_table(
+        "accounts",
+        mapping_columns("accounts"),
+        vec![account_source_row("acct-refused")],
+    );
+    let error = import_source(&source, cluster.url())
+        .await
+        .expect_err("a target behind the latest schema version must be refused");
+    let message = format!("{error:#}");
+    assert!(
+        message.contains(LATEST_SCHEMA_VERSION),
+        "refusal should name the latest schema version: {message}"
+    );
+    assert!(
+        message.to_lowercase().contains("schema"),
+        "refusal should mention the target schema version: {message}"
+    );
+
+    let (client, connection_task) = connect(&cluster).await;
+    let count: i64 = client
+        .query_one("SELECT COUNT(*) FROM accounts", &[])
+        .await
+        .expect("count accounts")
+        .get(0);
+    assert_eq!(count, 0, "refused import must write nothing");
+
+    drop(client);
+    connection_task.abort();
+    let _ = connection_task.await;
+    drop(store);
+    drop(cluster);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bigquery_import_copies_rows_preserving_ids_timestamps_actors_and_audit_log() {
+    let cluster = PostgresCluster::start().expect("start throwaway Postgres cluster");
+    let store = PostgresStore::new(cluster.url()).expect("create PostgresStore");
+    let versions = postgres_schema_versions(&store).await;
+    record_versions(&store, &versions).await;
+
+    let accounts = (1..=3)
+        .map(|index| account_source_row(&format!("acct-{index}")))
+        .collect::<Vec<_>>();
+    let transaction_created = Utc
+        .with_ymd_and_hms(2026, 2, 10, 12, 0, 0)
+        .single()
+        .expect("valid timestamp");
+    let transaction_updated = Utc
+        .with_ymd_and_hms(2026, 2, 11, 13, 30, 0)
+        .single()
+        .expect("valid timestamp");
+    let audit_timestamp = Utc
+        .with_ymd_and_hms(2026, 2, 12, 14, 45, 0)
+        .single()
+        .expect("valid timestamp");
+
+    let source = MemoryImportSource::new()
+        .with_table("accounts", mapping_columns("accounts"), accounts)
+        .with_table(
+            "transactions",
+            mapping_columns("transactions"),
+            vec![source_row(&[
+                ("transaction_id", Some("tx-audit-1")),
+                ("account_id", Some("acct-1")),
+                ("transaction_date", Some("2026-02-10")),
+                ("raw_description", Some("Synthetic raw description")),
+                ("description", Some("Synthetic description")),
+                ("amount", Some("-123.45")),
+                ("tx_type", Some("debit")),
+                ("category_source", Some("rule")),
+                ("payment_status", Some("posted")),
+                ("source", Some("pluggy")),
+                ("actor_id", Some("actor-transaction")),
+                ("idempotency_key", Some("pluggy:tx-audit-1")),
+                ("metadata_json", Some("{\"origin\":\"synthetic\"}")),
+                ("created_at", Some("2026-02-10T12:00:00Z")),
+                ("updated_at", Some("2026-02-11T13:30:00Z")),
+            ])],
+        )
+        .with_table(
+            "audit_log",
+            mapping_columns("audit_log"),
+            vec![source_row(&[
+                ("event_id", Some("evt-audit-1")),
+                ("entity_type", Some("transaction")),
+                ("entity_id", Some("tx-audit-1")),
+                ("action", Some("update")),
+                ("actor_id", Some("actor-audit")),
+                ("event_timestamp", Some("2026-02-12T14:45:00Z")),
+                ("idempotency_key", Some("audit:evt-audit-1")),
+                ("diff_json", Some("{\"amount\":\"-123.45\"}")),
+            ])],
+        )
+        .with_table(
+            "transaction_splits",
+            mapping_columns("transaction_splits"),
+            vec![source_row(&[
+                ("split_id", Some("split-audit-1")),
+                ("parent_transaction_id", Some("tx-audit-1")),
+                ("payload_hash", Some("synthetic-hash")),
+                ("status", Some("confirmed")),
+                ("source", Some("manual")),
+                ("actor_id", Some("actor-split")),
+                ("idempotency_key", Some("split:split-audit-1")),
+                ("metadata_json", Some("{}")),
+                ("created_at", Some("2026-02-12T15:00:00Z")),
+                ("updated_at", Some("2026-02-12T15:00:00Z")),
+            ])],
+        );
+
+    let report = import_source_with_batch_size(&source, cluster.url(), 2)
+        .await
+        .expect("import tables in foreign-key order in batches");
+    assert_eq!(report.rows, 6);
+    assert_eq!(
+        report
+            .tables
+            .iter()
+            .map(|table| table.table.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "accounts",
+            "transactions",
+            "audit_log",
+            "transaction_splits"
+        ],
+        "tables must be copied in foreign-key-safe order"
+    );
+    let accounts_report = report
+        .tables
+        .iter()
+        .find(|table| table.table == "accounts")
+        .expect("accounts report");
+    assert_eq!(
+        accounts_report.batches, 2,
+        "three rows at batch size 2 span two batches"
+    );
+
+    let (client, connection_task) = connect(&cluster).await;
+    let account = client
+        .query_one(
+            "SELECT actor_id, created_at, updated_at FROM accounts WHERE account_id = $1",
+            &[&"acct-2"],
+        )
+        .await
+        .expect("read imported account");
+    let account_actor: String = account.get(0);
+    let account_created: DateTime<Utc> = account.get(1);
+    let account_updated: DateTime<Utc> = account.get(2);
+    assert_eq!(account_actor, "actor-account");
+    assert_eq!(
+        account_created,
+        Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5)
+            .single()
+            .expect("valid timestamp")
+    );
+    assert_eq!(
+        account_updated,
+        Utc.with_ymd_and_hms(2026, 1, 3, 4, 5, 6)
+            .single()
+            .expect("valid timestamp")
+    );
+
+    let transaction = client
+        .query_one(
+            "SELECT actor_id, amount::text, created_at, updated_at \
+             FROM transactions WHERE transaction_id = $1",
+            &[&"tx-audit-1"],
+        )
+        .await
+        .expect("read imported transaction");
+    let transaction_actor: String = transaction.get(0);
+    let transaction_amount: String = transaction.get(1);
+    let stored_created: DateTime<Utc> = transaction.get(2);
+    let stored_updated: DateTime<Utc> = transaction.get(3);
+    assert_eq!(transaction_actor, "actor-transaction");
+    assert_eq!(transaction_amount, "-123.45");
+    assert_eq!(stored_created, transaction_created);
+    assert_eq!(stored_updated, transaction_updated);
+
+    let audit = client
+        .query_one(
+            "SELECT actor_id, event_timestamp, diff_json FROM audit_log WHERE event_id = $1",
+            &[&"evt-audit-1"],
+        )
+        .await
+        .expect("read imported audit log");
+    let audit_actor: String = audit.get(0);
+    let stored_timestamp: DateTime<Utc> = audit.get(1);
+    let diff_json: serde_json::Value = audit.get(2);
+    assert_eq!(audit_actor, "actor-audit");
+    assert_eq!(stored_timestamp, audit_timestamp);
+    assert_eq!(diff_json, json!({"amount": "-123.45"}));
+
+    let split_count: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM transaction_splits WHERE split_id = $1",
+            &[&"split-audit-1"],
+        )
+        .await
+        .expect("count imported split")
+        .get(0);
+    assert_eq!(split_count, 1);
+
+    drop(client);
+    connection_task.abort();
+    let _ = connection_task.await;
+    drop(store);
+    drop(cluster);
 }
 
 #[test]
