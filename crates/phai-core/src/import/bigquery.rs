@@ -12,6 +12,7 @@
 
 use super::mapping::{check_live_columns, ColumnMapping, TableMapping, TABLE_MAPPINGS};
 use super::source::ImportSource;
+use super::verify::{mask_connection_url, verify_with_client, VerificationReport};
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
@@ -48,6 +49,8 @@ pub struct ImportReport {
     pub batches: usize,
     /// Total number of target-only rows reported across all tables.
     pub target_only: usize,
+    /// Table-by-table source/target verification run at the end of the import.
+    pub verification: VerificationReport,
 }
 
 /// Copy every mapped table from `source` into the Postgres database at
@@ -71,7 +74,7 @@ pub async fn import_source_with_batch_size<S: ImportSource + ?Sized>(
     }
     check_live_columns(source).await?;
     let (mut client, connection_task) = connect_target(target_url).await?;
-    let result = import_with_client(source, &mut client, batch_size).await;
+    let result = import_with_client(source, &mut client, batch_size, target_url).await;
     connection_task.abort();
     let _ = connection_task.await;
     result
@@ -81,6 +84,7 @@ async fn import_with_client<S: ImportSource + ?Sized>(
     source: &S,
     client: &mut Client,
     batch_size: usize,
+    target_url: &str,
 ) -> Result<ImportReport> {
     ensure_latest_schema_version(client).await?;
     let source_tables: BTreeSet<String> = source.tables().await?.into_iter().collect();
@@ -95,6 +99,9 @@ async fn import_with_client<S: ImportSource + ?Sized>(
         report.target_only += table_report.target_only.len();
         report.tables.push(table_report);
     }
+    let verification_tables = verify_with_client(source, client).await?;
+    report.verification =
+        VerificationReport::new(mask_connection_url(target_url), verification_tables);
     Ok(report)
 }
 
@@ -517,7 +524,7 @@ fn source_primary_key<'a>(row: &'a super::source::SourceRow, column: &str) -> &'
         .unwrap_or("")
 }
 
-fn quote_identifier(identifier: &str) -> String {
+pub(crate) fn quote_identifier(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
@@ -532,7 +539,9 @@ fn url_requests_tls(database_url: &str) -> bool {
     })
 }
 
-async fn connect_target(database_url: &str) -> Result<(Client, tokio::task::JoinHandle<()>)> {
+pub(crate) async fn connect_target(
+    database_url: &str,
+) -> Result<(Client, tokio::task::JoinHandle<()>)> {
     if url_requests_tls(database_url) {
         let mut pg_config: tokio_postgres::Config = database_url
             .parse()
