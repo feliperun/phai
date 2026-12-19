@@ -4,6 +4,7 @@ use phai_core::models::{
     ForecastRecord, ForecastTemplateRecord, PlanChangeRecord, PlanScenarioRecord, RuleRecord,
     TransactionRecord,
 };
+use phai_core::splits::{build_split_records, validate_split_payload, SplitPayload};
 use phai_core::storage::postgres::PostgresStore;
 use phai_core::storage::{validate_table_name, FinanceStore, TransactionAnatomyPatch};
 use phai_core::test_support::postgres::PostgresCluster;
@@ -1520,22 +1521,448 @@ async fn postgres_store_transaction_mutations() {
         .await
         .is_err());
 
-    let split_error = store.transaction_split_detail("tx-mut").await.unwrap_err();
-    assert!(split_error.to_string().contains("BigQuery"));
+    let detail = store
+        .transaction_split_detail("tx-mut")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(detail.split.is_none());
+    assert!(detail.lines.is_empty());
+    assert!(detail.items.is_empty());
+    assert!(store
+        .transaction_split_detail("missing")
+        .await
+        .unwrap()
+        .is_none());
     assert!(store
         .split_candidates(day(2026, 1, 1))
         .await
-        .unwrap_err()
-        .to_string()
-        .contains("BigQuery"));
-    assert!(store
-        .item_prices("cafe", None)
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("BigQuery"));
+        .unwrap()
+        .is_empty());
+    assert!(store.item_prices("cafe", None).await.unwrap().is_empty());
 
     store.delete_transaction("tx-mut").await.unwrap();
     assert!(store.transaction_by_id("tx-mut").await.unwrap().is_none());
     assert!(store.delete_transaction("tx-mut").await.is_err());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn postgres_splits_apply_detail_route_and_clear() {
+    let (_cluster, store) = setup().await;
+
+    store.upsert_accounts(&[account("acc-1")]).await.unwrap();
+    let tx = transaction(
+        "tx-split",
+        "manual",
+        "Mercado",
+        Some("Compra"),
+        Decimal::new(-10000, 2),
+        Some("alimentacao"),
+        "manual",
+    );
+    store.upsert_transactions(&[tx]).await.unwrap();
+
+    let parent_amount = Decimal::new(-10000, 2);
+    let payload: SplitPayload = serde_json::from_value(json!({
+        "source": "receipt",
+        "notes": "compra dividida",
+        "metadata": {"channel": "test"},
+        "lines": [
+            {
+                "description": "Mercado",
+                "amount": "-60.00",
+                "categoryId": "alimentacao:mercado",
+                "context": "ctx-a",
+                "metadata": {"line": 1}
+            },
+            {
+                "description": "Limpeza",
+                "amount": "-40.00",
+                "categoryId": "casa:limpeza",
+                "metadata": {"line": 2}
+            }
+        ],
+        "items": [
+            {
+                "description": "Arroz",
+                "quantity": "2",
+                "unit": "kg",
+                "unitPrice": "15.00",
+                "totalPrice": "30.00",
+                "code": "SKU-1",
+                "storeName": "Loja Teste",
+                "splitLineIndex": 0,
+                "metadata": {"aisle": 1}
+            },
+            {
+                "description": "Sabao",
+                "quantity": "1",
+                "unit": "un",
+                "unitPrice": "10.00",
+                "totalPrice": "10.00",
+                "splitLineIndex": 0
+            }
+        ]
+    }))
+    .unwrap();
+    let preview = validate_split_payload("tx-split", parent_amount, payload).unwrap();
+    let (split, lines, items) = build_split_records(
+        "tx-split",
+        "actor-split",
+        Some("receipt"),
+        Some("compra dividida"),
+        Some(json!({"channel": "test"})),
+        &preview,
+        ts(2, 12, 10),
+    )
+    .unwrap();
+
+    assert!(store
+        .apply_transaction_split(&split, &[], &[])
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("pelo menos uma linha"));
+    store
+        .apply_transaction_split(&split, &lines, &items)
+        .await
+        .unwrap();
+
+    let detail = store
+        .transaction_split_detail("tx-split")
+        .await
+        .unwrap()
+        .expect("split detail");
+    assert_eq!(detail.parent.transaction_id, "tx-split");
+    let stored_split = detail.split.expect("active split");
+    assert_eq!(stored_split.split_id, split.split_id);
+    assert_eq!(stored_split.status, "active");
+    assert_eq!(stored_split.source, "receipt");
+    assert_eq!(stored_split.notes.as_deref(), Some("compra dividida"));
+    assert_eq!(stored_split.metadata_json, json!({"channel": "test"}));
+    assert_eq!(stored_split.actor_id, "actor-split");
+    assert_eq!(stored_split.idempotency_key, split.idempotency_key);
+    assert_eq!(detail.lines.len(), 2);
+    assert_eq!(detail.lines[0].line_index, 0);
+    assert_eq!(detail.lines[0].description, "Mercado");
+    assert_eq!(detail.lines[0].amount, Decimal::new(-6000, 2));
+    assert_eq!(
+        detail.lines[0].category_id.as_deref(),
+        Some("alimentacao:mercado")
+    );
+    assert_eq!(detail.lines[0].context.as_deref(), Some("ctx-a"));
+    assert_eq!(detail.lines[0].metadata_json, json!({"line": 1}));
+    assert_eq!(detail.lines[1].line_index, 1);
+    assert_eq!(detail.lines[1].amount, Decimal::new(-4000, 2));
+    assert_eq!(detail.items.len(), 2);
+    assert_eq!(detail.items[0].receipt_item_id, items[0].receipt_item_id);
+    assert_eq!(
+        detail.items[0].split_line_id.as_deref(),
+        Some(detail.lines[0].split_line_id.as_str())
+    );
+    assert_eq!(detail.items[0].quantity, Some(Decimal::new(200, 2)));
+    assert_eq!(detail.items[0].unit.as_deref(), Some("kg"));
+    assert_eq!(detail.items[0].unit_price, Some(Decimal::new(1500, 2)));
+    assert_eq!(detail.items[0].total_price, Some(Decimal::new(3000, 2)));
+    assert_eq!(detail.items[0].code.as_deref(), Some("SKU-1"));
+    assert_eq!(detail.items[0].store_name.as_deref(), Some("Loja Teste"));
+    assert_eq!(detail.items[0].metadata_json, json!({"aisle": 1}));
+    assert_eq!(detail.items[1].split_line_id, None);
+
+    let first_line_id = detail.lines[0].split_line_id.clone();
+    store
+        .annotate_transaction(
+            &first_line_id,
+            Some("casa:limpeza"),
+            Some("manual"),
+            Some("trace-line"),
+            "actor-line",
+            "split-annotate",
+        )
+        .await
+        .unwrap();
+    let detail = store
+        .transaction_split_detail("tx-split")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.lines[0].category_id.as_deref(), Some("casa:limpeza"));
+    assert_eq!(detail.lines[0].category_source, "manual");
+    assert_eq!(detail.lines[0].context.as_deref(), Some("trace-line"));
+    assert_eq!(detail.lines[0].actor_id, "actor-line");
+    assert_eq!(detail.lines[0].idempotency_key, "split-annotate");
+
+    let second_line_id = detail.lines[1].split_line_id.clone();
+    store
+        .update_transaction_anatomy(
+            &second_line_id,
+            TransactionAnatomyPatch {
+                description: Some("Limpeza atualizada"),
+                merchant_name: Some("Mercado Pai"),
+                purpose: Some("Casa Pai"),
+                classifier_trace: Some("trace-anatomy"),
+                context: None,
+            },
+            "actor-anatomy",
+            "split-anatomy",
+        )
+        .await
+        .unwrap();
+    let detail = store
+        .transaction_split_detail("tx-split")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.lines[1].description, "Limpeza atualizada");
+    assert_eq!(detail.lines[1].context.as_deref(), Some("trace-anatomy"));
+    assert_eq!(detail.parent.merchant_name.as_deref(), Some("Mercado Pai"));
+    assert_eq!(detail.parent.purpose.as_deref(), Some("Casa Pai"));
+
+    let replacement_payload: SplitPayload = serde_json::from_value(json!({
+        "source": "manual",
+        "lines": [
+            {
+                "description": "Tudo",
+                "amount": "-100.00",
+                "categoryId": "casa"
+            }
+        ]
+    }))
+    .unwrap();
+    let preview = validate_split_payload("tx-split", parent_amount, replacement_payload).unwrap();
+    let (replacement_split, replacement_lines, replacement_items) = build_split_records(
+        "tx-split",
+        "actor-replace",
+        Some("manual"),
+        None,
+        None,
+        &preview,
+        ts(2, 13, 10),
+    )
+    .unwrap();
+    assert!(replacement_items.is_empty());
+    store
+        .apply_transaction_split(&replacement_split, &replacement_lines, &replacement_items)
+        .await
+        .unwrap();
+    let detail = store
+        .transaction_split_detail("tx-split")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(replacement_split.split_id, split.split_id);
+    assert_eq!(
+        detail.split.as_ref().map(|row| row.split_id.as_str()),
+        Some(replacement_split.split_id.as_str())
+    );
+    assert_eq!(detail.lines.len(), 1);
+    assert_eq!(detail.lines[0].description, "Tudo");
+    assert_eq!(detail.lines[0].amount, Decimal::new(-10000, 2));
+    assert!(detail.items.is_empty());
+
+    store
+        .clear_transaction_split("tx-split", "actor-clear", "split-clear", Some("motivo"))
+        .await
+        .unwrap();
+    let detail = store
+        .transaction_split_detail("tx-split")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(detail.split.is_none());
+    assert!(detail.lines.is_empty());
+    assert!(detail.items.is_empty());
+    store
+        .clear_transaction_split("tx-missing", "actor-clear", "split-clear-2", None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn postgres_splits_candidates_and_item_prices() {
+    let (_cluster, store) = setup().await;
+
+    store.upsert_accounts(&[account("acc-1")]).await.unwrap();
+    let mut tx_a = transaction(
+        "tx-a",
+        "manual",
+        "Mercado Alpha",
+        Some("Mercado"),
+        Decimal::new(-8000, 2),
+        Some("alimentacao:mercado"),
+        "manual",
+    );
+    tx_a.classifier_trace = Some("ctx-a".to_string());
+    let mut tx_b = transaction(
+        "tx-b",
+        "manual",
+        "Cafe Antigo",
+        Some("Cafe Antigo"),
+        Decimal::new(-2000, 2),
+        Some("alimentacao:cafe"),
+        "manual",
+    );
+    tx_b.transaction_date = day(2026, 1, 15);
+    let mut tx_c = transaction(
+        "tx-c",
+        "manual",
+        "Padaria",
+        Some("Padaria"),
+        Decimal::new(-500, 2),
+        Some("alimentacao:padaria"),
+        "manual",
+    );
+    tx_c.transaction_date = day(2026, 2, 12);
+    tx_c.classifier_trace = None;
+    store
+        .upsert_transactions(&[tx_a, tx_b, tx_c])
+        .await
+        .unwrap();
+
+    store
+        .apply_sql(
+            "
+            INSERT INTO split_review_policies (
+              policy_id, name, match_type, match_value, min_abs_amount, status,
+              actor_id, idempotency_key, metadata_json, created_at, updated_at
+            ) VALUES
+              ('policy-account', 'Conta', 'account_id', 'acc-1', 50.00, 'active',
+               'actor', 'policy-account', '{}'::jsonb,
+               TIMESTAMPTZ '2026-01-01 00:00:00+00', TIMESTAMPTZ '2026-01-01 00:00:00+00'),
+              ('policy-category', 'Alimentacao', 'category_prefix', 'alimentacao', 10.00, 'active',
+               'actor', 'policy-category', '{}'::jsonb,
+               TIMESTAMPTZ '2026-01-01 00:00:00+00', TIMESTAMPTZ '2026-01-01 00:00:00+00'),
+              ('policy-desc', 'Mercado', 'description_contains', 'mercado', NULL, 'active',
+               'actor', 'policy-desc', '{}'::jsonb,
+               TIMESTAMPTZ '2026-01-01 00:00:00+00', TIMESTAMPTZ '2026-01-01 00:00:00+00'),
+              ('policy-padaria', 'Padaria', 'description_contains', 'padaria', NULL, 'active',
+               'actor', 'policy-padaria', '{}'::jsonb,
+               TIMESTAMPTZ '2026-01-01 00:00:00+00', TIMESTAMPTZ '2026-01-01 00:00:00+00'),
+              ('policy-inactive', 'Inativa', 'description_contains', 'mercado', NULL, 'inactive',
+               'actor', 'policy-inactive', '{}'::jsonb,
+               TIMESTAMPTZ '2026-01-01 00:00:00+00', TIMESTAMPTZ '2026-01-01 00:00:00+00')
+            ",
+        )
+        .await
+        .unwrap();
+
+    let candidates = store.split_candidates(day(2026, 2, 1)).await.unwrap();
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|row| row.transaction_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["tx-c", "tx-a", "tx-a", "tx-a"]
+    );
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|row| row.policy_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "policy-padaria",
+            "policy-account",
+            "policy-category",
+            "policy-desc"
+        ]
+    );
+    assert!(candidates.iter().all(|row| row.transaction_id != "tx-b"));
+    let tx_a_row = &candidates[1];
+    assert_eq!(tx_a_row.transaction_date, day(2026, 2, 10));
+    assert_eq!(tx_a_row.description, "Mercado");
+    assert_eq!(tx_a_row.amount, Decimal::new(-8000, 2));
+    assert_eq!(tx_a_row.account_id.as_deref(), Some("acc-1"));
+    assert_eq!(tx_a_row.category_id.as_deref(), Some("alimentacao:mercado"));
+    assert_eq!(tx_a_row.context.as_deref(), Some("ctx-a"));
+    assert_eq!(tx_a_row.policy_name, "Conta");
+    assert_eq!(tx_a_row.match_type, "account_id");
+
+    let payload: SplitPayload = serde_json::from_value(json!({
+        "lines": [
+            {
+                "description": "Mercado",
+                "amount": "-80.00",
+                "categoryId": "alimentacao:mercado"
+            }
+        ],
+        "items": [
+            {
+                "description": "Cafe Especial",
+                "quantity": "2",
+                "unit": "un",
+                "unitPrice": "5.50",
+                "totalPrice": "11.00",
+                "code": "CAFE-1",
+                "storeName": "Loja Cafe",
+                "splitLineIndex": 0
+            },
+            {
+                "description": "Pao",
+                "quantity": "1",
+                "unitPrice": "3.00",
+                "totalPrice": "3.00"
+            }
+        ]
+    }))
+    .unwrap();
+    let preview = validate_split_payload("tx-a", Decimal::new(-8000, 2), payload).unwrap();
+    let (split, lines, items) = build_split_records(
+        "tx-a",
+        "actor-split",
+        None,
+        None,
+        None,
+        &preview,
+        ts(2, 12, 10),
+    )
+    .unwrap();
+    store
+        .apply_transaction_split(&split, &lines, &items)
+        .await
+        .unwrap();
+
+    let candidates = store.split_candidates(day(2026, 2, 1)).await.unwrap();
+    assert!(candidates.iter().all(|row| row.transaction_id != "tx-a"));
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].transaction_id, "tx-c");
+
+    let prices = store.item_prices("", None).await.unwrap();
+    assert_eq!(prices.len(), 2);
+    assert_eq!(prices[0].transaction_id, "tx-a");
+    assert_eq!(prices[0].transaction_date, day(2026, 2, 10));
+    assert_eq!(prices[0].description, "Cafe Especial");
+    assert_eq!(prices[0].quantity, Some(Decimal::new(200, 2)));
+    assert_eq!(prices[0].unit.as_deref(), Some("un"));
+    assert_eq!(prices[0].unit_price, Some(Decimal::new(550, 2)));
+    assert_eq!(prices[0].total_price, Some(Decimal::new(1100, 2)));
+    assert_eq!(prices[0].code.as_deref(), Some("CAFE-1"));
+    assert_eq!(prices[0].store_name.as_deref(), Some("Loja Cafe"));
+    assert_eq!(prices[0].parent_description, "Mercado");
+    assert_eq!(prices[1].description, "Pao");
+    assert_eq!(prices[1].code, None);
+
+    let cafe = store.item_prices("CAFE", None).await.unwrap();
+    assert_eq!(cafe.len(), 1);
+    assert_eq!(cafe[0].description, "Cafe Especial");
+    assert!(store
+        .item_prices("pao", Some(day(2026, 2, 11)))
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store
+            .item_prices("pao", Some(day(2026, 2, 10)))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    store
+        .clear_transaction_split("tx-a", "actor-clear", "clear-key", None)
+        .await
+        .unwrap();
+    assert!(store.item_prices("", None).await.unwrap().is_empty());
+    let candidates = store.split_candidates(day(2026, 2, 1)).await.unwrap();
+    assert!(candidates.iter().any(|row| row.transaction_id == "tx-a"));
 }
