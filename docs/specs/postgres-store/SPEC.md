@@ -53,7 +53,7 @@ The Postgres driver dependencies are already declared in `crates/phai-core/Cargo
   and `open_store` opens a `PostgresStore` for it. A configured URL never appears in command
   output, logs or error messages with its password: every place that shows it masks the
   password.
-- **proof:** command: cargo test -p phai-core postgres_config
+- **proof:** command: scripts/cargo-test-nonempty.sh -p phai-core --features test-support postgres_config
 
 ### R3. A Postgres migration tree with the same numbering
 
@@ -64,7 +64,7 @@ The Postgres driver dependencies are already declared in `crates/phai-core/Cargo
   `BackendKind::Postgres`, and `admin migrate` applies it. Applying the whole tree twice on
   an empty database succeeds, the second pass changes nothing, and every view answers a
   `SELECT`.
-- **proof:** command: cargo test -p phai-core postgres_migrations
+- **proof:** command: scripts/check-postgres-migrations.sh 043 && scripts/cargo-test-nonempty.sh -p phai-core --features test-support postgres_migrations
 
 ### R4. PostgresStore implements every FinanceStore method
 
@@ -76,7 +76,7 @@ The Postgres driver dependencies are already declared in `crates/phai-core/Cargo
   (`sslmode=require`, as Neon's does) connects through `rustls` with the `webpki-roots`
   trust store; a URL without it connects in plain text. No method returns a "not supported"
   error that `LocalStore` does not return.
-- **proof:** command: cargo test -p phai-core postgres_store
+- **proof:** command: scripts/cargo-test-nonempty.sh -p phai-core --features test-support postgres_store
 
 ### R5. A throwaway Postgres cluster for tests
 
@@ -88,7 +88,7 @@ The Postgres driver dependencies are already declared in `crates/phai-core/Cargo
   its guard is dropped, also when the test panics, so no `postgres` process outlives the
   test run. Tests never read `.env.local` and never connect to Neon or to the household
   server.
-- **proof:** command: cargo test -p phai-core --features test-support postgres_harness
+- **proof:** command: scripts/cargo-test-nonempty.sh -p phai-core --features test-support postgres_harness
 
 ### R6. The store behaviors are proven on both backends
 
@@ -96,7 +96,7 @@ The Postgres driver dependencies are already declared in `crates/phai-core/Cargo
   dedup, snapshots, rules, categories, forecasts, plan scenarios, migrations bookkeeping)
   runs with the same assertions against `PostgresStore` on the throwaway cluster, through
   one shared test body per behavior instead of a copy per backend.
-- **proof:** command: cargo test -p phai-core --features test-support store_parity
+- **proof:** command: scripts/cargo-test-nonempty.sh -p phai-core --features test-support store_parity
 
 ### R7. The main CLI flows give the same answers on Postgres and on SQLite
 
@@ -106,7 +106,7 @@ The Postgres driver dependencies are already declared in `crates/phai-core/Cargo
   forecasts and plan scenarios. For each read command it checks (`report` with `--json` or
   `--raw`, `tx` listings, `forecast` and `scenario` listings), the output on Postgres equals
   the output of the same sequence on SQLite after removing generated ids and timestamps.
-- **proof:** command: cargo test -p phai-cli --test e2e_postgres
+- **proof:** command: scripts/cargo-test-nonempty.sh -p phai-cli --test e2e_postgres
 
 ### R8. CI runs the Postgres tests
 
@@ -145,6 +145,12 @@ The Postgres driver dependencies are already declared in `crates/phai-core/Cargo
   degradation on touched files.
 - Existing SQLite and BigQuery behavior does not change; the existing e2e suite passes
   untouched.
+- Every new test's function name contains the filter its requirement's proof uses
+  (`postgres_store`, `postgres_migrations`, ...): `scripts/cargo-test-nonempty.sh` fails a
+  filter that matches no test.
+- Postgres refuses to start on macOS with an unset or invalid locale ("postmaster became
+  multithreaded during startup"): the harness starts it with `LC_ALL=C`, as
+  `scripts/check-postgres-migrations.sh` does.
 
 ## Risks
 
