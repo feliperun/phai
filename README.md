@@ -23,7 +23,7 @@ One word, three parts:
 - **fi** — *finanças*. Household money: real expenses, real income, real life.
 - **ai** — intelligence. An agent that reads, organizes, and anticipates.
 
-phai is a deterministic layer that puts an LLM **on rails**: **rules first, AI second.** It connects to [Pluggy](https://pluggy.ai) (Brazilian open-finance aggregator), normalizes everything into SQLite (local) or BigQuery (production), and turns your bank feed into a **queryable, scriptable, reportable** finance database. It is not a dashboard and not a "5 tips to save money" app — it informs, it doesn't cheer.
+phai is a deterministic layer that puts an LLM **on rails**: **rules first, AI second.** It connects to [Pluggy](https://pluggy.ai) (Brazilian open-finance aggregator), normalizes everything into SQLite (local), BigQuery (production), or Postgres (target backend), and turns your bank feed into a **queryable, scriptable, reportable** finance database. It is not a dashboard and not a "5 tips to save money" app — it informs, it doesn't cheer.
 
 ```text
 $ phai report daily-pulse
@@ -121,7 +121,7 @@ phai report card-summary
 phai serve
 ```
 
-See [BigQuery setup](#bigquery-setup) below for the multi-device backend.
+See [Postgres setup](#postgres-setup) for the target backend or [BigQuery setup](#bigquery-setup) for the existing multi-device backend.
 
 ## The web app
 
@@ -151,7 +151,7 @@ Everything runs client-side on [LiveStore](https://livestore.dev) seeded from th
 ## Why phai
 
 - 🏦 **Pluggy sync** — Brazilian open-finance aggregator, automatic pagination, idempotent imports, account snapshots for balance history.
-- 🗃 **Dual backend** — SQLite for local/dev (zero setup) or BigQuery for production (multi-device).
+- 🗃 **Three backends** — SQLite for local/dev (zero setup), BigQuery for production (multi-device), and Postgres as the target end state ([ADR-0042](docs/adr/0042-postgres-storage-backend.md)).
 - 📐 **Rules first, AI second** — classification comes from deterministic rules and effective overrides. The LLM reads and proposes; it never silently decides.
 - 🔌 **LLM-neutral** — a single wrapper script exposes phai to [OpenClaw](https://openclaw.io), Claude, or any agent framework that exec's commands. No model lock-in.
 - 📊 **Reports built for humans** — readable in 80 columns, grouped by category, `--raw` for agents that want JSON.
@@ -248,6 +248,25 @@ phai tx merge --from manual_tx_id --into pluggy_tx_id --max-amount-diff 0.01
 
 </details>
 
+## Postgres setup
+
+Postgres is the target end state ([ADR-0042](docs/adr/0042-postgres-storage-backend.md)):
+the primary database runs on the household server's PostgreSQL 17 cluster behind the
+tailnet, with a one-way push to Neon for the off-site copy. During the transition SQLite
+and BigQuery still work.
+
+```bash
+phai auth setup --backend postgres --actor-id "$USER" \
+  --database-url "$PHAI_DATABASE_URL"
+phai admin migrate
+```
+
+`PHAI_DATABASE_URL` overrides the `database_url` stored in `config.toml`. A URL with
+`sslmode=require` (as Neon's) connects through TLS (rustls + `webpki-roots`); a URL without
+it connects in plain text. The password is masked wherever the URL is printed, logged or
+included in an error message. Migrations live in `schema/postgres/` with the same numeric
+prefixes as `schema/sqlite/`.
+
 ## BigQuery setup
 
 ```bash
@@ -273,13 +292,14 @@ phai admin migrate
 | `FINANCE_OS_DATA_DIR` | Data directory (holds `finance-os.db` and `update-state.json`). Same defaults as above. |
 | `FINANCE_OS_NO_AUTO_UPDATE` | Set to `1` to disable automatic update checks. |
 | `PHAI_BQ_MAX_BYTES_BILLED` | BigQuery cost guard: max bytes a single query may bill before BigQuery refuses to run it. Default `21474836480` (20 GiB). A non-numeric or non-positive value is ignored in favor of the default. Legacy alias: `FINANCE_OS_BQ_MAX_BYTES_BILLED`. |
+| `PHAI_DATABASE_URL` | Postgres connection URL; overrides `database_url` from `phai auth setup --database-url` / `config.toml`. Use `sslmode=require` for TLS (e.g. Neon). The password is masked in output, logs, and errors. |
 | `PLUGGY_CLIENT_ID` / `PLUGGY_CLIENT_SECRET` | Pluggy API credentials. |
 
 > The on-disk config/data paths and `FINANCE_OS_*` environment variables retain their current names so existing installs keep working. A migration to phai-named paths is tracked separately.
 
 ### `config.toml` keys
 
-Beyond `auth setup`, a few optional keys in `config.toml` tune the web app (`phai serve`):
+Beyond `auth setup`, a few optional keys in `config.toml` tune the web app (`phai serve`) and storage configuration:
 
 | Key | Description |
 |---|---|
@@ -290,6 +310,7 @@ Beyond `auth setup`, a few optional keys in `config.toml` tune the web app (`pha
 | `account_labels` | Map of `account_id` → friendly display name, overriding the raw bank label from Pluggy (useful when a household's accounts share the same label). Surfaced in the per-account balances. |
 | `planning_sheet_id` | Id of a Google Sheets spreadsheet you own (the part between `/d/` and `/edit` in its URL), shared with the BigQuery service account as an editor. `phai sheets sync` and every Pluggy sync keep one tab per month there, laid out like a household month tab: fixed bills, cards and income with `Previsto` and `Realizado`, `SALDO MES` and the cash gap before the 15th, plus card installments, debit spending and one block per category budget. Totals are formulas. Edits to `Item`, `Previsto`, `Ve.`, `Status` (`Cancelado`), `Repete` (`mensal`), `Categoria`, `Conta` and `Obs.` come back as forecasts; see ADR-0041. |
 | `planning_sheet_months` | Month tabs the planning sheet carries, starting at the current month. Default `12`; `1` keeps only the current month. |
+| `database_url` | Postgres connection URL written by `phai auth setup --backend postgres --database-url <url>`. `PHAI_DATABASE_URL` overrides it; the password is masked wherever the URL is shown, logged, or reported in an error. |
 
 ```toml
 locked_categories = ["moradia:aluguel", "educacao:escola"]
@@ -334,11 +355,14 @@ crates/
 schema/
   sqlite/           SQLite migrations
   bigquery/         BigQuery migrations
+  postgres/         Postgres migrations (same numeric prefixes as sqlite/)
 integrations/
   openclaw/         AI assistant skill + wrapper
 ```
 
-The `FinanceStore` trait abstracts both backends. Migrations are embedded into the binary at compile time via `include_str!`. Decimal arithmetic uses `rust_decimal` throughout.
+The `FinanceStore` trait abstracts SQLite, BigQuery and Postgres. Migrations are embedded into the binary at compile time via `include_str!`. Decimal arithmetic uses `rust_decimal` throughout.
+
+Postgres tests run against a throwaway local cluster through the `test-support` feature (`cargo test -p phai-core --features test-support postgres`). The harness (`phai_core::test_support::postgres`) finds Postgres binaries via `PHAI_TEST_PG_BIN`, then `PATH`, then `pg_config --bindir`, and stops the cluster when the test ends or panics.
 
 ## Self-update under the hood
 
@@ -363,7 +387,7 @@ The check is gated by:
 Pull requests welcome. Before large changes, open an issue to discuss the approach.
 
 - Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`).
-- Migrations land in **both** `schema/sqlite/` and `schema/bigquery/` and must be idempotent.
+- Migrations land in `schema/postgres/` as well as `schema/sqlite/` and `schema/bigquery/` (same numeric prefix, equivalent semantics) and must be idempotent.
 - E2E tests prefer the SQLite backend over mocks.
 - AGENTS.md guardrails: no personal counterparty names, account labels, or statement fingerprints in shared code.
 
