@@ -461,7 +461,13 @@ async fn postgres_store_categories() {
             .iter()
             .map(|category| category.category_id.as_str())
             .collect::<Vec<_>>(),
-        vec!["cat-a", "cat-child", "cat-b"]
+        vec![
+            "cat-a",
+            "cat-child",
+            "_revisar",
+            "assinaturas:streaming",
+            "cat-b",
+        ]
     );
     assert_eq!(categories[0].metadata_json, json!({"color": "blue"}));
     assert_eq!(categories[0].actor_id, "actor-2");

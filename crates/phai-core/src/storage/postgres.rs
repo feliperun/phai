@@ -988,7 +988,8 @@ impl FinanceStore for PostgresStore {
             .await?;
         rows.into_iter()
             .map(|row| {
-                let amount_cents: i64 = row.try_get(2)?;
+                let amount_cents: i32 = row.try_get(2)?;
+                let amount_cents = i64::from(amount_cents);
                 let ids_raw: String = row.try_get(5)?;
                 let sources_raw: Option<String> = row.try_get(6)?;
                 Ok(DuplicateTransactionGroup {
