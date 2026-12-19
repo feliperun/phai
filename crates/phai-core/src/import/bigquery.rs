@@ -128,6 +128,16 @@ pub async fn ensure_latest_schema_version(client: &Client) -> Result<()> {
     Ok(())
 }
 
+type PlannedColumn<'a> = (&'a ColumnMapping, &'static str, &'static str);
+
+struct RowSelection {
+    changed: Vec<super::source::SourceRow>,
+    inserted: usize,
+    updated: usize,
+    unchanged: usize,
+    target_only: Vec<String>,
+}
+
 async fn copy_table<S: ImportSource + ?Sized>(
     source: &S,
     client: &mut Client,
@@ -144,9 +154,41 @@ async fn copy_table<S: ImportSource + ?Sized>(
     }
 
     let target_types = target_column_types(client, mapping.target_table).await?;
-    let mut plan: Vec<(&ColumnMapping, &'static str, &'static str)> =
-        Vec::with_capacity(mapped_columns.len());
-    for column in mapped_columns {
+    let plan = build_plan(&mapped_columns, &target_types, mapping)?;
+    let tracks_updated_at = tracks_updated_at(&plan);
+    let target_rows = target_row_states(client, mapping, tracks_updated_at).await?;
+
+    let mut rows = source.rows(mapping.source_table).await?;
+    rows.sort_by(|left, right| {
+        source_primary_key(left, mapping.primary_key)
+            .cmp(source_primary_key(right, mapping.primary_key))
+    });
+    let selection = select_row_changes(rows, mapping, &target_rows, tracks_updated_at)?;
+
+    let batches = if selection.changed.is_empty() {
+        0
+    } else {
+        write_changed_rows(client, mapping, &plan, &selection.changed, batch_size).await?
+    };
+
+    Ok(TableImportReport {
+        table: mapping.source_table.to_string(),
+        rows: selection.changed.len(),
+        batches,
+        inserted: selection.inserted,
+        updated: selection.updated,
+        unchanged: selection.unchanged,
+        target_only: selection.target_only,
+    })
+}
+
+fn build_plan<'a>(
+    mapped_columns: &[&'a ColumnMapping],
+    target_types: &BTreeMap<String, &'static str>,
+    mapping: &TableMapping,
+) -> Result<Vec<PlannedColumn<'a>>> {
+    let mut plan = Vec::with_capacity(mapped_columns.len());
+    for &column in mapped_columns {
         let destination = column
             .destination()
             .expect("mapped column always has a destination");
@@ -158,92 +200,85 @@ async fn copy_table<S: ImportSource + ?Sized>(
         })?;
         plan.push((column, destination, cast_type));
     }
+    Ok(plan)
+}
 
-    let tracks_updated_at = plan.iter().any(|(column, destination, _)| {
+fn tracks_updated_at(plan: &[PlannedColumn<'_>]) -> bool {
+    plan.iter().any(|(column, destination, _)| {
         column.source_column == "updated_at" && *destination == "updated_at"
-    });
-    let target_rows = target_row_states(client, mapping, tracks_updated_at).await?;
+    })
+}
 
-    let mut rows = source.rows(mapping.source_table).await?;
-    rows.sort_by(|left, right| {
-        source_primary_key(left, mapping.primary_key)
-            .cmp(source_primary_key(right, mapping.primary_key))
-    });
+fn target_only_keys(
+    rows: &[super::source::SourceRow],
+    mapping: &TableMapping,
+    target_rows: &BTreeMap<String, Option<DateTime<Utc>>>,
+) -> Vec<String> {
     let source_keys: BTreeSet<String> = rows
         .iter()
         .map(|row| source_primary_key(row, mapping.primary_key).to_string())
         .collect();
-    let target_only: Vec<String> = target_rows
+    target_rows
         .keys()
         .filter(|key| !source_keys.contains(*key))
         .cloned()
-        .collect();
+        .collect()
+}
 
-    let mut changed_rows = Vec::new();
-    let mut inserted = 0usize;
-    let mut updated = 0usize;
-    let mut unchanged = 0usize;
+fn select_row_changes(
+    rows: Vec<super::source::SourceRow>,
+    mapping: &TableMapping,
+    target_rows: &BTreeMap<String, Option<DateTime<Utc>>>,
+    tracks_updated_at: bool,
+) -> Result<RowSelection> {
+    let target_only = target_only_keys(&rows, mapping, target_rows);
+    let mut selection = RowSelection {
+        changed: Vec::new(),
+        inserted: 0,
+        updated: 0,
+        unchanged: 0,
+        target_only,
+    };
     for row in rows {
         let key = source_primary_key(&row, mapping.primary_key);
-        match target_rows.get(key) {
-            None => {
-                inserted += 1;
-                changed_rows.push(row);
-            }
-            Some(target_updated_at) => {
-                if tracks_updated_at
-                    && source_updated_after_target(&row, mapping, key, target_updated_at.as_ref())?
-                {
-                    updated += 1;
-                    changed_rows.push(row);
-                } else {
-                    unchanged += 1;
-                }
-            }
+        let Some(target_updated_at) = target_rows.get(key) else {
+            selection.inserted += 1;
+            selection.changed.push(row);
+            continue;
+        };
+        let changed = tracks_updated_at
+            && source_updated_after_target(&row, mapping, key, target_updated_at.as_ref())?;
+        if changed {
+            selection.updated += 1;
+            selection.changed.push(row);
+        } else {
+            selection.unchanged += 1;
         }
     }
+    Ok(selection)
+}
 
-    if changed_rows.is_empty() {
-        return Ok(TableImportReport {
-            table: mapping.source_table.to_string(),
-            rows: 0,
-            batches: 0,
-            inserted,
-            updated,
-            unchanged,
-            target_only,
-        });
-    }
-
-    let sql = insert_sql(mapping, &plan);
+async fn write_changed_rows(
+    client: &mut Client,
+    mapping: &TableMapping,
+    plan: &[PlannedColumn<'_>],
+    rows: &[super::source::SourceRow],
+    batch_size: usize,
+) -> Result<usize> {
+    let sql = insert_sql(mapping, plan);
     let statement = client
         .prepare(&sql)
         .await
         .with_context(|| format!("preparar INSERT da tabela {}", mapping.target_table))?;
 
     let mut batches = 0;
-    for chunk in changed_rows.chunks(batch_size) {
+    for chunk in rows.chunks(batch_size) {
         let tx = client
             .transaction()
             .await
             .with_context(|| format!("iniciar transação da tabela {}", mapping.target_table))?;
         for row in chunk {
-            let mut values: Vec<Option<String>> = Vec::with_capacity(plan.len());
-            for (column, destination, cast_type) in &plan {
-                let raw = row
-                    .get(column.source_column)
-                    .and_then(|value| value.as_deref());
-                let value = match raw {
-                    None => None,
-                    Some(text) => Some(normalize_value(
-                        column.source_column,
-                        destination,
-                        cast_type,
-                        text,
-                    )?),
-                };
-                values.push(value);
-            }
+            let values = row_values(row, plan)?;
             let params: Vec<&(dyn ToSql + Sync)> = values
                 .iter()
                 .map(|value| value as &(dyn ToSql + Sync))
@@ -262,16 +297,30 @@ async fn copy_table<S: ImportSource + ?Sized>(
             .with_context(|| format!("confirmar lote da tabela {}", mapping.target_table))?;
         batches += 1;
     }
+    Ok(batches)
+}
 
-    Ok(TableImportReport {
-        table: mapping.source_table.to_string(),
-        rows: changed_rows.len(),
-        batches,
-        inserted,
-        updated,
-        unchanged,
-        target_only,
-    })
+fn row_values(
+    row: &super::source::SourceRow,
+    plan: &[PlannedColumn<'_>],
+) -> Result<Vec<Option<String>>> {
+    let mut values: Vec<Option<String>> = Vec::with_capacity(plan.len());
+    for (column, destination, cast_type) in plan {
+        let raw = row
+            .get(column.source_column)
+            .and_then(|value| value.as_deref());
+        let value = match raw {
+            None => None,
+            Some(text) => Some(normalize_value(
+                column.source_column,
+                destination,
+                cast_type,
+                text,
+            )?),
+        };
+        values.push(value);
+    }
+    Ok(values)
 }
 
 fn empty_table_report(table: &str, target_only: Vec<String>) -> TableImportReport {
@@ -347,10 +396,7 @@ fn source_updated_after_target(
     Ok(source_updated > *target_updated_at)
 }
 
-fn insert_sql(
-    mapping: &TableMapping,
-    plan: &[(&ColumnMapping, &'static str, &'static str)],
-) -> String {
+fn insert_sql(mapping: &TableMapping, plan: &[PlannedColumn<'_>]) -> String {
     let columns = plan
         .iter()
         .map(|(_, destination, _)| quote_identifier(destination))
