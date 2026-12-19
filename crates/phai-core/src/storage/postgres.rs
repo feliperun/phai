@@ -1500,7 +1500,7 @@ impl FinanceStore for PostgresStore {
                   enrichment_attempted_at
                 FROM v_transactions_reportable
                 WHERE (purpose IS NULL OR TRIM(purpose) = '')
-                  AND ABS(amount_cents) >= $1
+                  AND ABS(CAST(amount_cents AS BIGINT)) >= $1
                   AND category_id IS NOT NULL
                 ORDER BY transaction_date DESC, ABS(amount_cents) DESC, transaction_id ASC
                 LIMIT $2
@@ -1555,7 +1555,7 @@ impl FinanceStore for PostgresStore {
                 SELECT COUNT(*)
                 FROM v_transactions_reportable
                 WHERE (purpose IS NULL OR TRIM(purpose) = '')
-                  AND ABS(amount_cents) >= $1
+                  AND ABS(CAST(amount_cents AS BIGINT)) >= $1
                   AND category_id IS NOT NULL
                 ",
                 &[&min_cents],
