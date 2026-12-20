@@ -200,14 +200,14 @@ pub async fn gather_pulse_data(
     let end_of_month = NaiveDate::from_ymd_opt(today.year(), today.month(), last_day)
         .context("end of month invalid")?;
     let upcoming_start = today.succ_opt().unwrap_or(today);
-    let upcoming = if upcoming_start > end_of_month {
+    let forecasts = if upcoming_start > end_of_month {
         Vec::new()
     } else {
         store
             .upcoming_forecasts(upcoming_start, end_of_month)
             .await?
     };
-    let upcoming_total = upcoming.iter().map(|f| f.amount.abs()).sum();
+    let (upcoming, upcoming_total) = upcoming_outflows(forecasts);
 
     // `cards_open_now` returns the bill that's actually open RIGHT NOW per
     // card (i.e. the cycle whose closing day is in the future). Using
@@ -272,6 +272,19 @@ pub struct CategoryOverspend {
     pub mtd: Decimal,
     pub over: Decimal,
     pub over_pct: i64,
+}
+
+/// Keeps only the forecasts that take money out (negative amounts) and sums
+/// them. Expected income (salary, 13th) is an active forecast too, but it is
+/// not a bill: counting it as "a vencer" inflated the list and pushed the
+/// closing projection down by the same amount.
+fn upcoming_outflows(forecasts: Vec<ForecastRecord>) -> (Vec<ForecastRecord>, Decimal) {
+    let bills: Vec<ForecastRecord> = forecasts
+        .into_iter()
+        .filter(|f| f.amount < Decimal::ZERO)
+        .collect();
+    let total = bills.iter().map(|f| f.amount.abs()).sum();
+    (bills, total)
 }
 
 pub fn compute_closing_plan(data: &PulseData) -> ClosingPlan {
@@ -757,6 +770,39 @@ mod tests {
                 "2025-11".to_string()
             ]
         );
+    }
+
+    fn forecast(id: &str, due: &str, amount: rust_decimal::Decimal) -> ForecastRecord {
+        ForecastRecord {
+            forecast_id: id.into(),
+            due_date: NaiveDate::parse_from_str(due, "%Y-%m-%d").ok(),
+            description: id.into(),
+            amount,
+            category_id: None,
+            account_id: None,
+            status: "ativo".into(),
+            recurrence: None,
+            actor_id: "test".into(),
+            idempotency_key: id.into(),
+            metadata_json: serde_json::Value::Null,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            template_id: None,
+            realized_transaction_id: None,
+            realized_at: None,
+        }
+    }
+
+    #[test]
+    fn upcoming_outflows_leave_expected_income_out_of_the_total() {
+        let (bills, total) = upcoming_outflows(vec![
+            forecast("bill", "2026-12-21", dec!(-181.48)),
+            forecast("salary", "2026-12-30", dec!(7063.24)),
+            forecast("maid", "2026-12-23", dec!(-350.00)),
+        ]);
+        assert_eq!(total, dec!(531.48));
+        let ids: Vec<&str> = bills.iter().map(|f| f.forecast_id.as_str()).collect();
+        assert_eq!(ids, ["bill", "maid"]);
     }
 
     #[test]

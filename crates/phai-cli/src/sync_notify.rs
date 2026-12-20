@@ -27,10 +27,16 @@ use crate::human_format::{
 // Public entry points
 // ---------------------------------------------------------------------------
 
+/// The sync time as the host's wall clock. `DateTime<Utc>::naive_local()`
+/// is the UTC wall clock, which put a Saturday 22:22 sync on Sunday 01:22.
+fn wall_clock<Tz: chrono::TimeZone>(time: chrono::DateTime<Utc>, tz: &Tz) -> chrono::NaiveDateTime {
+    time.with_timezone(tz).naive_local()
+}
+
 /// Renders the WhatsApp sync notification message.
 pub fn render_sync_message(input: &SyncMessageInput) -> String {
     let mut out = String::new();
-    let local = input.sync_time.naive_local();
+    let local = wall_clock(input.sync_time, &chrono::Local);
 
     if input.new_transactions.is_empty() {
         render_empty_message(&mut out, &local, &input.version, &input.hostname);
@@ -275,7 +281,7 @@ pub fn render_release_notes(
         }
     }
 
-    let local = Utc::now().naive_local();
+    let local = wall_clock(Utc::now(), &chrono::Local);
     let date = local.date();
     let time = local.time();
     let month = month_pt_short(date.month());
@@ -1313,6 +1319,19 @@ fn pct_of(part: Decimal, total: Decimal) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wall_clock_shows_the_sync_time_in_the_host_time_zone() {
+        let sync = chrono::DateTime::parse_from_rfc3339("2026-12-20T01:22:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let brt = chrono::FixedOffset::west_opt(3 * 3600).unwrap();
+        let local = wall_clock(sync, &brt);
+        assert_eq!(
+            local.format("%Y-%m-%d %H:%M").to_string(),
+            "2026-12-19 22:22"
+        );
+    }
+
     use super::*;
 
     // -----------------------------------------------------------------------
