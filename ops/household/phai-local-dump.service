@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily local dump of the phai database (14 days kept)
+After=postgresql.service
+OnFailure=phai-ops-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/phai-local-dump

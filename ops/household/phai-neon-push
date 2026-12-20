@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# One-way push of the household phai database to Neon (ADR-0043): a full dump
+# restored over the Neon copy in one transaction, so a failed push leaves the
+# previous copy whole.
+#
+# Guard: if Neon holds a write newer than the household database, the installs
+# have been writing to Neon (failover) and pushing would erase those writes.
+# The push then refuses and exits 3 until the failback in the runbook is done.
+#
+# Env: NEON_URL (required), SOURCE_DB (default phai).
+set -euo pipefail
+: "${NEON_URL:?NEON_URL is required}"
+source_db="${SOURCE_DB:-phai}"
+
+marker_sql="select greatest(
+  coalesce((select max(event_timestamp) from audit_log), '-infinity'::timestamptz),
+  coalesce((select max(updated_at) from transactions), '-infinity'::timestamptz),
+  coalesce((select max(updated_at) from forecast), '-infinity'::timestamptz))"
+has_tables_sql="select to_regclass('public.audit_log') is not null
+  and to_regclass('public.transactions') is not null
+  and to_regclass('public.forecast') is not null"
+
+home=$(runuser -u postgres -- psql -X -At -d "$source_db" -c "$marker_sql")
+if [[ "$(psql -X -At -d "$NEON_URL" -c "$has_tables_sql")" == "t" ]]; then
+  neon=$(psql -X -At -d "$NEON_URL" -c "$marker_sql")
+  newer=$(echo "select (:'n')::timestamptz > (:'h')::timestamptz" |
+    runuser -u postgres -- psql -X -At -d "$source_db" -v n="$neon" -v h="$home")
+  if [[ "$newer" == "t" ]]; then
+    echo "phai-neon-push refused: Neon has a write at $neon, newer than the household database ($home). Fail back first (runbook), then push." >&2
+    exit 3
+  fi
+fi
+
+dump=$(mktemp /tmp/phai-neon-push.XXXXXX)
+trap 'rm -f "$dump"' EXIT
+runuser -u postgres -- pg_dump -Fc --no-owner --no-privileges "$source_db" > "$dump"
+pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction -d "$NEON_URL" "$dump"
+echo "phai-neon-push ok: $(stat -c %s "$dump") bytes, last write $home"

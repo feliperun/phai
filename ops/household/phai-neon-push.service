@@ -1,0 +1,10 @@
+[Unit]
+Description=Push the phai database to Neon (one-way copy)
+After=postgresql.service network-online.target
+Wants=network-online.target
+OnFailure=phai-ops-alert@%n.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/phai/neon-push.env
+ExecStart=/usr/local/sbin/phai-neon-push
