@@ -1,6 +1,6 @@
 # Architecture
 
-phai is a single-binary Rust CLI that turns a bank feed into a queryable, scriptable, reportable finance database. It connects to [Pluggy](https://pluggy.ai), normalizes everything into a relational store (SQLite local or BigQuery production), and produces human-friendly reports (default) or structured JSON (`--raw`, consumed by AI agents and dashboards).
+phai is a single-binary Rust CLI that turns a bank feed into a queryable, scriptable, reportable finance database. It connects to [Pluggy](https://pluggy.ai), normalizes everything into a relational store (SQLite local, BigQuery production, or Postgres — the target backend), and produces human-friendly reports (default) or structured JSON (`--raw`, consumed by AI agents and dashboards).
 
 > See also: [ABSTRACTIONS.md](ABSTRACTIONS.md) for domain models · [VISION.md](VISION.md) for product direction · [adr/](adr/README.md) for individual decisions.
 
@@ -12,7 +12,7 @@ Every report, every agent answer, every UI surface derives from the storage laye
 
 ### 2. Single binary, zero ceremony
 
-The CLI is one statically-linked binary distributed via `install.sh` and `cargo install`. Migrations are embedded at compile time. The binary self-updates atomically. There is no external runtime — no Postgres, no Redis, no dashboard server. SQLite ships in the binary; BigQuery is reached over HTTPS.
+The CLI is one statically-linked binary distributed via `install.sh` and `cargo install`. Migrations are embedded at compile time. The binary self-updates atomically. There is no external runtime — no Redis, no dashboard server. SQLite ships in the binary; BigQuery is reached over HTTPS; Postgres (the target backend, ADR-0042) is an external database reached over the network.
 
 This shapes everything else. New features that would require a long-running process, a sidecar, or a build step on the user's machine are rejected by default.
 
@@ -20,15 +20,15 @@ The exception is the installed `phai serve` production daemon: one official proc
 
 ### 3. Decimal precision, always
 
-All monetary amounts use `rust_decimal::Decimal` end-to-end: parsing, arithmetic, storage, serialization. No `f64`. No `f32`. No floating-point lies on amounts. SQLite stores decimals as strings; BigQuery uses `NUMERIC`.
+All monetary amounts use `rust_decimal::Decimal` end-to-end: parsing, arithmetic, storage, serialization. No `f64`. No `f32`. No floating-point lies on amounts. SQLite stores decimals as strings; BigQuery and Postgres use `NUMERIC` (Postgres maps it to `Decimal`).
 
 ### 4. Every write is an event
 
 Every mutation emits an `AuditEvent` into an append-only table. The dataset is a replayable log: you can rebuild derived state from raw events. This is what makes corrections safe — you don't lose the previous answer, you record a new one.
 
-### 5. Dual backend behind one trait
+### 5. Backends behind one trait
 
-`FinanceStore` (in `crates/phai-core/src/storage/mod.rs`) abstracts both backends. The CLI never branches on backend type. Migrations exist in parallel in `schema/sqlite/` and `schema/bigquery/`, sharing numeric prefixes and semantics. When the semantics can't match, the feature doesn't ship.
+`FinanceStore` (in `crates/phai-core/src/storage/mod.rs`) abstracts the SQLite, BigQuery and Postgres backends. The CLI never branches on backend type. Migrations exist in parallel in `schema/sqlite/`, `schema/bigquery/` and `schema/postgres/`, sharing numeric prefixes and semantics. When the semantics can't match, the feature doesn't ship. Postgres is the target end state ([ADR-0042](adr/0042-postgres-storage-backend.md)); during the transition every new migration lands in all three trees.
 
 ### 6. Privacy is a code rule, not a code review check
 
@@ -53,6 +53,7 @@ flowchart LR
     Core["phai-core\n(domain, storage trait,\nPluggy client, rules,\nsplits, enrichment)"]
     SQLite[("SQLite\nlocal backend")]
     BQ[("BigQuery\nproduction backend")]
+    PG[("Postgres\ntarget backend")]
     Pluggy["🏦 Pluggy API\n(open finance aggregator)"]
     Releases["📦 GitHub Releases\n(self-update target)"]
     Sheet["📄 Planning sheet\n(Google Sheets, owned by the user)"]
@@ -61,12 +62,14 @@ flowchart LR
     CLI -->|"FinanceStore trait"| Core
     Core -->|"SQL"| SQLite
     Core -->|"REST + service-account JWT"| BQ
+    Core -->|"SQL + deadpool pool (rustls TLS)"| PG
     Core -->|"REST + HMAC"| Pluggy
     CLI -.->|"24h check, SHA-256 verify, atomic rename"| Releases
     Core <-->|"Sheets API + service-account JWT\n(month tabs ⇄ forecasts, ADR-0041)"| Sheet
 
     style SQLite fill:#d4edda,stroke:#28a745,color:#000
     style BQ fill:#cce5ff,stroke:#004085,color:#000
+    style PG fill:#e9d8fd,stroke:#6b46c1,color:#000
     style Pluggy fill:#fff3cd,stroke:#ffc107,color:#000
 ```
 
@@ -78,6 +81,8 @@ flowchart LR
 | CLI framework | `clap` 4.5 (derive) | Subcommand tree generated from structs |
 | Local storage | `rusqlite` 0.33 (bundled) | SQLite ships statically in the binary |
 | Cloud storage | BigQuery via REST + `yup-oauth2` service-account JWT | No SDK; manual REST keeps the dep graph thin |
+| Postgres storage | `tokio-postgres` + `deadpool-postgres`, `tokio-postgres-rustls` | Target backend (`storage/postgres.rs`); rustls + `webpki-roots` for `sslmode=require` |
+| Postgres test harness | `phai_core::test_support::postgres` (feature `test-support`) | Throwaway `initdb`/`pg_ctl` cluster; binaries via `PHAI_TEST_PG_BIN`, `PATH`, `pg_config --bindir` |
 | Money | `rust_decimal` 1.36 with `serde` | End-to-end; never `f64` |
 | HTTP | `reqwest` (rustls) | Used by Pluggy client and BigQuery |
 | Async | `tokio` (rt-multi-thread) | Storage trait is `async fn` |
@@ -102,7 +107,9 @@ phai/
 │   │       ├── storage/
 │   │       │   ├── mod.rs        # FinanceStore trait + open_store()
 │   │       │   ├── local.rs      # SQLite impl
-│   │       │   └── bigquery.rs   # BigQuery impl
+│   │       │   ├── bigquery.rs   # BigQuery impl
+│   │       │   └── postgres.rs   # Postgres impl (target backend, ADR-0042)
+│   │       ├── test_support/     # test-support feature: throwaway Postgres cluster
 │   │       ├── migrations.rs     # Embedded migration registry
 │   │       ├── pluggy.rs         # Pluggy REST client
 │   │       ├── rules.rs          # Classification rule engine
@@ -122,7 +129,8 @@ phai/
 │           └── review.rs         # `review` HTML report
 ├── schema/
 │   ├── sqlite/                   # Migrations (NNN_name.sql)
-│   └── bigquery/                 # Migrations (NNN_name.sql) — mirror of sqlite/
+│   ├── bigquery/                 # Migrations (NNN_name.sql) — mirror of sqlite/
+│   └── postgres/                 # Migrations (NNN_name.sql) — target backend, ADR-0042
 ├── integrations/
 │   └── openclaw/                 # AI assistant skill + wrapper
 ├── docs/
@@ -221,21 +229,29 @@ See [ADR-0007](adr/0007-atomic-self-update.md). On macOS, the running binary ato
 The `FinanceStore` trait is the seam between domain code and persistence. It is intentionally wide (~50 methods) because:
 
 1. The domain is finite. phai is not a generic ORM — every method maps to a well-known query.
-2. Pushing logic into the trait keeps each backend's implementation flat and auditable. The same SQL idea lives in two files, side by side; that makes review for parity easy.
+2. Pushing logic into the trait keeps each backend's implementation flat and auditable. The same SQL idea lives in parallel files, side by side; that makes review for parity easy.
 3. Reports are first-class methods (`daily_pulse`, `card_summary`, `cashflow`, …) because they bundle the business logic that distinguishes "raw amounts" from "what you should see."
+
+### Postgres backend
+
+`storage/postgres.rs` holds `PostgresStore`, built on `tokio-postgres` with a `deadpool-postgres` pool, and implements every `FinanceStore` method with `LocalStore` behavior. Money maps to `rust_decimal::Decimal` through `NUMERIC`; a URL that asks for TLS (`sslmode=require`, as Neon's does) connects through `rustls` with `webpki-roots`, while a URL without it connects in plain text. `AppConfig.database_url` selects the backend (overridden by `PHAI_DATABASE_URL`); `phai auth setup --backend postgres --database-url <url>` writes it, and every place that shows it masks the password. Its migration tree is `schema/postgres/`: one idempotent migration per `schema/sqlite/` file, with the same numeric prefix and meaning, written for PostgreSQL 17. See [ADR-0042](adr/0042-postgres-storage-backend.md).
+
+### Postgres test harness
+
+`phai_core::test_support::postgres` (behind the `test-support` cargo feature) starts a private cluster for a test: `initdb` into a temporary directory, `pg_ctl start` on a free local port, a fresh database and a connection URL. It finds the binaries through `PHAI_TEST_PG_BIN`, then `PATH`, then `pg_config --bindir`, and its guard stops the cluster on drop and on panic. Tests never read `.env.local` and never connect to Neon or the household server.
 
 When adding a new method:
 
 - Add it to the trait in `storage/mod.rs`.
-- Implement it in `storage/local.rs` and `storage/bigquery.rs` in the same PR.
-- If the implementation needs a new view, add a migration to both `schema/sqlite/` and `schema/bigquery/`.
-- E2E test against SQLite (`tempfile` + `serial_test`); the BigQuery path is exercised by parity review and by smoke tests in the author's environment.
+- Implement it in `storage/local.rs`, `storage/bigquery.rs` and `storage/postgres.rs` in the same PR.
+- If the implementation needs a new view, add a migration to `schema/sqlite/`, `schema/bigquery/` and `schema/postgres/` with the same numeric prefix and semantics.
+- E2E test against SQLite (`tempfile` + `serial_test`); the Postgres path is proven on the throwaway cluster through `--features test-support`; the BigQuery path is exercised by parity review and by smoke tests in the author's environment.
 
 ### Known backend-divergence
 
-The dual-backend principle is a promise, not an invariant — there is one place where it is currently broken:
+The backend-parity principle is a promise, not an invariant — there is one place where it is currently broken:
 
-- **Splits and receipt-item analytics are BigQuery-only.** The schema (`schema/bigquery/014_transaction_splits.sql`) and the implementation in `storage/bigquery.rs` cover `tx split preview/apply/show/clear`, `report split-candidates`, and `report item-prices`. The SQLite impl returns `split_bigquery_only_error()` on each. The CLI surfaces this clearly. Tracked as parity debt — see [docs/ABSTRACTIONS.md §Splits](ABSTRACTIONS.md#splits) and [docs/tx-splits-cli-test-plan.md](tx-splits-cli-test-plan.md).
+- **Splits and receipt-item analytics are BigQuery-only.** The schema (`schema/bigquery/014_transaction_splits.sql`) and the implementation in `storage/bigquery.rs` cover `tx split preview/apply/show/clear`, `report split-candidates`, and `report item-prices`. The SQLite impl returns `split_bigquery_only_error()` on each; `PostgresStore` matches `LocalStore` and does not port them in this layer (ADR-0042). The CLI surfaces this clearly. Tracked as parity debt — see [docs/ABSTRACTIONS.md §Splits](ABSTRACTIONS.md#splits) and [docs/tx-splits-cli-test-plan.md](tx-splits-cli-test-plan.md).
 
 New backend-divergence should be a deliberate choice with a documented reason in the migration file header and a tracking note here, not a silent drift.
 
@@ -243,7 +259,7 @@ New backend-divergence should be a deliberate choice with a documented reason in
 
 `.github/workflows/ci.yml`:
 
-- `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`
+- `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace --features phai-core/test-support` (Postgres tests run against the throwaway cluster)
 - `cargo audit` via `rustsec/audit-check@v2`
 - `cargo deny check licenses`
 
@@ -256,7 +272,7 @@ Release Please runs on `main`, parses Conventional Commits, and maintains an ope
 | Add a CLI subcommand | `crates/phai-cli/src/main.rs` (clap derive) |
 | Add a report | New `FinanceStore` method + `human_format.rs` formatter + view migration |
 | Add a domain model | `crates/phai-core/src/models.rs` |
-| Change a storage shape | New migration in both `schema/sqlite/` and `schema/bigquery/`; update `migrations.rs` |
+| Change a storage shape | New migration in `schema/sqlite/`, `schema/bigquery/` and `schema/postgres/`; update `migrations.rs` |
 | Add a bank aggregator | New module beside `pluggy.rs`; do **not** generalize prematurely |
 | Tune classification | `rules` table (runtime) or `enrichment/` (heuristics + LLM glue) |
 | Change reporting voice | `human_format.rs` + update [REPORTING_UX.md](../REPORTING_UX.md) |

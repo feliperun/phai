@@ -308,10 +308,6 @@ fn transaction_record_from_row(row: &Row<'_>) -> rusqlite::Result<TransactionRec
     })
 }
 
-fn split_bigquery_only_error() -> anyhow::Error {
-    anyhow::anyhow!("transaction split/detailing is supported only on the BigQuery backend")
-}
-
 #[async_trait(?Send)]
 impl FinanceStore for LocalStore {
     async fn applied_migrations(&self) -> Result<BTreeSet<String>> {
@@ -801,7 +797,7 @@ impl FinanceStore for LocalStore {
                    status, metadata_json, actor_id, idempotency_key, created_at, updated_at
             FROM forecast_template
             {where_sql}
-            ORDER BY datetime(created_at) DESC
+            ORDER BY created_at DESC
             "
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -898,7 +894,7 @@ impl FinanceStore for LocalStore {
                    metadata_json, actor_id, idempotency_key, created_at, updated_at
             FROM plan_scenario
             {where_sql}
-            ORDER BY datetime(created_at) DESC
+            ORDER BY created_at DESC
             "
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -1360,7 +1356,9 @@ impl FinanceStore for LocalStore {
         _lines: &[TransactionSplitLineRecord],
         _items: &[ReceiptItemRecord],
     ) -> Result<()> {
-        Err(split_bigquery_only_error())
+        Err(anyhow::anyhow!(
+            "transaction split/detailing is supported only on the BigQuery backend"
+        ))
     }
 
     async fn insert_audit_events(&self, rows: &[AuditEvent]) -> Result<usize> {
@@ -1762,7 +1760,9 @@ impl FinanceStore for LocalStore {
         &self,
         _transaction_id: &str,
     ) -> Result<Option<TransactionSplitDetail>> {
-        Err(split_bigquery_only_error())
+        Err(anyhow::anyhow!(
+            "transaction split/detailing is supported only on the BigQuery backend"
+        ))
     }
 
     async fn clear_transaction_split(
@@ -1772,11 +1772,15 @@ impl FinanceStore for LocalStore {
         _idempotency_key: &str,
         _reason: Option<&str>,
     ) -> Result<()> {
-        Err(split_bigquery_only_error())
+        Err(anyhow::anyhow!(
+            "transaction split/detailing is supported only on the BigQuery backend"
+        ))
     }
 
     async fn split_candidates(&self, _since: NaiveDate) -> Result<Vec<SplitCandidateRow>> {
-        Err(split_bigquery_only_error())
+        Err(anyhow::anyhow!(
+            "transaction split/detailing is supported only on the BigQuery backend"
+        ))
     }
 
     async fn item_prices(
@@ -1784,7 +1788,9 @@ impl FinanceStore for LocalStore {
         _query: &str,
         _since: Option<NaiveDate>,
     ) -> Result<Vec<ItemPriceRow>> {
-        Err(split_bigquery_only_error())
+        Err(anyhow::anyhow!(
+            "transaction split/detailing is supported only on the BigQuery backend"
+        ))
     }
 
     async fn all_rules(&self) -> Result<Vec<RuleRecord>> {

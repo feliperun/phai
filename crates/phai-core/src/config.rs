@@ -11,6 +11,7 @@ pub enum BackendKind {
     Bigquery,
     #[default]
     Local,
+    Postgres,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +23,11 @@ pub struct AppConfig {
     pub dataset_id: Option<String>,
     pub service_account_path: Option<PathBuf>,
     pub local_db_path: Option<PathBuf>,
+    /// Connection URL for the Postgres backend. `PHAI_DATABASE_URL` overrides
+    /// this value at load/use time. Never display it without masking the
+    /// password (`mask_database_url` / `masked_database_url`).
+    #[serde(default)]
+    pub database_url: Option<String>,
     pub pluggy_start_date: Option<String>,
     /// Path to the Pluggy account/item config (`pluggy-config.json`). Set when
     /// the user wants the web app's "sync" button to pull from Pluggy.
@@ -77,6 +83,7 @@ impl Default for AppConfig {
             dataset_id: None,
             service_account_path: None,
             local_db_path: None,
+            database_url: None,
             pluggy_start_date: None,
             pluggy_config_path: None,
             pluggy_env_path: None,
@@ -218,8 +225,75 @@ impl ConfigPaths {
     }
 }
 
+/// Environment override for the Postgres connection URL.
+pub fn database_url_env_override() -> Option<String> {
+    std::env::var("PHAI_DATABASE_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// Mask the password in a database URL so it is safe to print or log.
+///
+/// Handles `postgres://user:password@host/db` URLs, `?password=...` query
+/// parameters, and libpq-style `password=...` key/value strings.
+pub fn mask_database_url(url: &str) -> String {
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        let masked_authority = match authority.rsplit_once('@') {
+            Some((userinfo, host)) => match userinfo.split_once(':') {
+                Some((user, _password)) => format!("{user}:***@{host}"),
+                None => authority.to_string(),
+            },
+            None => authority.to_string(),
+        };
+        let tail = mask_query_password(&rest[authority_end..]);
+        return format!("{scheme}://{masked_authority}{tail}");
+    }
+    mask_keyword_password(url)
+}
+
+fn mask_query_password(input: &str) -> String {
+    let Some((base, query)) = input.split_once('?') else {
+        return input.to_string();
+    };
+    let masked = query
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((key, _)) if key.eq_ignore_ascii_case("password") => format!("{key}=***"),
+            _ if pair.eq_ignore_ascii_case("password") => "password=***".to_string(),
+            _ => pair.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{base}?{masked}")
+}
+
+fn mask_keyword_password(input: &str) -> String {
+    input
+        .split_whitespace()
+        .map(|token| match token.split_once('=') {
+            Some((key, _)) if key.eq_ignore_ascii_case("password") => format!("{key}=***"),
+            _ => token.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl AppConfig {
+    /// Load the config file and apply environment overrides.
     pub fn load(paths: &ConfigPaths) -> Result<Self> {
+        let mut config = Self::load_from_disk(paths)?;
+        if let Some(url) = database_url_env_override() {
+            config.database_url = Some(url);
+        }
+        Ok(config)
+    }
+
+    /// Load only what is stored on disk, without environment overrides. Used by
+    /// `auth setup` so a runtime `PHAI_DATABASE_URL` is not persisted into the
+    /// config file unless explicitly passed with `--database-url`.
+    pub fn load_from_disk(paths: &ConfigPaths) -> Result<Self> {
         if !paths.config_file.exists() {
             return Ok(Self::default().with_default_paths(paths));
         }
@@ -250,17 +324,30 @@ impl AppConfig {
 
     pub fn with_default_paths(mut self, paths: &ConfigPaths) -> Self {
         // Only auto-assign a local DB path for the Local backend. With
-        // BigQuery, the SQLite file is not needed — leave it None unless
-        // the user set it explicitly in config.toml.
+        // BigQuery/Postgres, the SQLite file is not needed — leave it None
+        // unless the user set it explicitly in config.toml.
         if self.local_db_path.is_none() && matches!(self.backend, BackendKind::Local) {
             self.local_db_path = Some(paths.local_db_file.clone());
         }
         self
     }
 
+    /// Connection URL for the Postgres backend, preferring `PHAI_DATABASE_URL`.
+    pub fn effective_database_url(&self) -> Option<String> {
+        database_url_env_override().or_else(|| self.database_url.clone())
+    }
+
+    /// Password-masked connection URL, safe to print in command output/logs.
+    pub fn masked_database_url(&self) -> Option<String> {
+        self.effective_database_url()
+            .as_deref()
+            .map(mask_database_url)
+    }
+
     pub fn effective_backend(&self) -> BackendKind {
         match self.backend {
             BackendKind::Local => BackendKind::Local,
+            BackendKind::Postgres => BackendKind::Postgres,
             BackendKind::Bigquery => {
                 if self
                     .service_account_path
@@ -320,6 +407,7 @@ mod tests {
             std::env::remove_var("FINANCE_OS_DATA_DIR");
             std::env::remove_var("PHAI_CONFIG_DIR");
             std::env::remove_var("PHAI_DATA_DIR");
+            std::env::remove_var("PHAI_DATABASE_URL");
         }
     }
 
@@ -461,5 +549,137 @@ mod tests {
             paths.local_db_file.file_name().unwrap().to_str().unwrap(),
             "phai.local.db"
         );
+    }
+
+    #[test]
+    fn postgres_config_serializes_backend_and_database_url() {
+        let mut config = AppConfig::default();
+        assert_eq!(config.database_url, None);
+        assert_eq!(BackendKind::default(), BackendKind::Local);
+
+        config.backend = BackendKind::Postgres;
+        config.database_url = Some("postgres://user:secret@localhost:5432/phai".to_string());
+        let serialized = toml::to_string_pretty(&config).unwrap();
+        assert!(serialized.contains("backend = \"postgres\""));
+        assert!(
+            serialized.contains("database_url = \"postgres://user:secret@localhost:5432/phai\"")
+        );
+
+        let parsed: AppConfig = toml::from_str(&serialized).unwrap();
+        assert_eq!(parsed.backend, BackendKind::Postgres);
+        assert_eq!(
+            parsed.database_url.as_deref(),
+            Some("postgres://user:secret@localhost:5432/phai")
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn postgres_config_masks_password_in_display() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path();
+        setup_env(home, None, None);
+
+        assert_eq!(
+            mask_database_url("postgres://alice:s3cret@db.example:5432/phai?sslmode=require"),
+            "postgres://alice:***@db.example:5432/phai?sslmode=require"
+        );
+        assert_eq!(
+            mask_database_url(
+                "postgresql://alice:p%40ss@host/db?sslmode=require&password=querysecret"
+            ),
+            "postgresql://alice:***@host/db?sslmode=require&password=***"
+        );
+        assert_eq!(
+            mask_database_url("host=localhost user=alice password=kvsecret dbname=phai"),
+            "host=localhost user=alice password=*** dbname=phai"
+        );
+        assert_eq!(
+            mask_database_url("postgres://host/db?sslmode=disable"),
+            "postgres://host/db?sslmode=disable"
+        );
+
+        let config = AppConfig {
+            backend: BackendKind::Postgres,
+            database_url: Some("postgres://alice:very-secret@localhost:5432/phai".to_string()),
+            ..AppConfig::default()
+        };
+        let masked = config.masked_database_url().expect("masked url");
+        assert_eq!(masked, "postgres://alice:***@localhost:5432/phai");
+        assert!(!masked.contains("very-secret"));
+    }
+
+    #[test]
+    #[serial]
+    fn postgres_config_env_override_wins_over_file_value() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path();
+        setup_env(home, None, None);
+        let config_dir = home.join("cfg");
+        let data_dir = home.join("data");
+        let paths = ConfigPaths {
+            config_dir: config_dir.clone(),
+            data_dir: data_dir.clone(),
+            config_file: config_dir.join("config.toml"),
+            local_db_file: data_dir.join("phai.local.db"),
+        };
+        paths.ensure().unwrap();
+
+        let config = AppConfig {
+            backend: BackendKind::Postgres,
+            database_url: Some("postgres://fileuser:filepass@localhost:5432/filedb".to_string()),
+            ..AppConfig::default()
+        };
+        config.save(&paths).unwrap();
+
+        let env_url = "postgres://envuser:envpass@localhost:5432/envdb";
+        unsafe {
+            std::env::set_var("PHAI_DATABASE_URL", env_url);
+        }
+
+        let loaded = AppConfig::load(&paths).unwrap();
+        assert_eq!(loaded.backend, BackendKind::Postgres);
+        assert_eq!(loaded.effective_backend(), BackendKind::Postgres);
+        assert_eq!(loaded.database_url.as_deref(), Some(env_url));
+        assert_eq!(loaded.effective_database_url().as_deref(), Some(env_url));
+        let masked = loaded.masked_database_url().expect("masked url");
+        assert!(masked.contains("envuser:***@"));
+        assert!(!masked.contains("envpass"));
+        assert!(!masked.contains("filepass"));
+
+        let on_disk = AppConfig::load_from_disk(&paths).unwrap();
+        assert_eq!(
+            on_disk.database_url.as_deref(),
+            Some("postgres://fileuser:filepass@localhost:5432/filedb")
+        );
+        assert_eq!(on_disk.effective_database_url().as_deref(), Some(env_url));
+
+        unsafe {
+            std::env::remove_var("PHAI_DATABASE_URL");
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn postgres_config_skips_default_local_db_path() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path();
+        setup_env(home, None, None);
+        let paths = ConfigPaths {
+            config_dir: home.join("cfg"),
+            data_dir: home.join("data"),
+            config_file: home.join("cfg").join("config.toml"),
+            local_db_file: home.join("data").join("phai.local.db"),
+        };
+
+        let postgres = AppConfig {
+            backend: BackendKind::Postgres,
+            ..AppConfig::default()
+        }
+        .with_default_paths(&paths);
+        assert_eq!(postgres.local_db_path, None);
+
+        let local = AppConfig::default().with_default_paths(&paths);
+        assert_eq!(local.local_db_path, Some(paths.local_db_file));
     }
 }

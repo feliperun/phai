@@ -46,3 +46,9 @@ gaps.plan.md
 # pi-lens tool cache
 .pi-lens/
 dist-desktop/
+.neon
+node_modules/
+.env.local
+
+# faberun run state
+.runs/

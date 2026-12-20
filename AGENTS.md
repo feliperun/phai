@@ -14,7 +14,7 @@ These come first because violations are the hardest to undo.
 
 - **No personal data in shared source.** Never hardcode personal counterparties, account labels, statement fingerprints, or production-derived values into Rust files, SQL migrations, fixtures, tests, or docs.
 - **Classification belongs in the runtime.** User-specific patterns live in the `rules` table or in private configuration — not in `enrichment/heuristics.rs`, not in migrations, not in tests.
-- **Migrations are generic.** Shared migrations under `schema/sqlite/` and `schema/bigquery/` may create infrastructure (tables, views, indexes). They must not embed personal names, account numbers, or institution-specific text.
+- **Migrations are generic.** Shared migrations under `schema/sqlite/`, `schema/bigquery/`, and `schema/postgres/` may create infrastructure (tables, views, indexes). They must not embed personal names, account numbers, or institution-specific text.
 - **Fixtures are synthetic.** All committed fixtures and test data must be plausible-but-fake. If a real bug needs a real-data repro, reproduce it locally and translate the failure into a synthetic test.
 - **Bug fixes vs. data fixes.** If a real-user bug requires a data correction, implement the generic engine support in shared code, then apply the private rule or data fix outside this repository.
 - **Reporting UX rules** live in [REPORTING_UX.md](REPORTING_UX.md). Read that before formatting any user-facing finance output.
@@ -85,13 +85,14 @@ CI mirrors this and runs on every PR (`.github/workflows/ci.yml`).
 - **All monetary amounts use `rust_decimal::Decimal`. Never `f64`, never `f32`.** Parse from strings, serialize via the `serde` feature.
 - SQL parameters are **bound**, never string-interpolated. The only exception is table identifiers validated against the allowlist in `storage::mod::validate_table_name`.
 - Every write operation emits an `AuditEvent` (see [docs/ABSTRACTIONS.md](docs/ABSTRACTIONS.md#audit-events)).
-- New migrations are **idempotent** and land in **both** `schema/sqlite/` and `schema/bigquery/` in the same commit. Numbering is monotonic and shared.
+- New migrations are **idempotent** and land **only in `schema/postgres/`** in the same commit as the code that needs them (see [ADR-0043](docs/adr/0043-postgres-only-persistence.md)); SQLite and BigQuery are retired. Numbering is monotonic.
 - No `#[allow(...)]` to silence clippy. Fix the code.
 
 ### Migrations
 
 - Idempotent by construction: `CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE VIEW`, guarded backfills.
-- The same numeric prefix exists in both backends; semantics must match. If a feature is backend-specific (rare), explain why in the migration header comment.
+- Single-tree migration rule (ADR-0043): every new migration lands **only in `schema/postgres/`**, after the highest existing Postgres migration number. Do not add migrations to `schema/sqlite/` or `schema/bigquery/`; those trees are retired.
+- Postgres migrations are written for PostgreSQL 17 (`NUMERIC`, `DATE`/`TIMESTAMPTZ`, `JSONB`, `BOOLEAN`).
 - Embedded into the binary at compile time via `include_str!`. After adding a file, also register it in `crates/phai-core/src/migrations.rs`.
 
 ### Code health gate — Sentrux (mandatory)
@@ -145,7 +146,7 @@ Before merging or releasing, confirm:
 - [ ] `sentrux check .` passes; `sentrux gate .` shows no degradation on touched files.
 - [ ] CI is green on the PR (`.github/workflows/ci.yml`).
 - [ ] If a write path changed: an `AuditEvent` is emitted and the schema accepts it.
-- [ ] If a migration was added: it exists in both `schema/sqlite/` and `schema/bigquery/`, both are idempotent, and `migrations.rs` includes it.
+- [ ] If a migration was added: it exists only in `schema/postgres/`, is idempotent, and `migrations.rs` includes it.
 - [ ] If a public CLI flag, subcommand, or report changed: `README.md` is updated.
 - [ ] If a structural decision was made: an ADR is in `docs/adr/` and the index in `docs/adr/README.md` is updated.
 - [ ] No personal counterparties, account labels, or statement fingerprints in shared code (`grep` your diff before pushing).
@@ -176,6 +177,7 @@ crates/
 schema/
   sqlite/         SQLite migrations (local backend)
   bigquery/       BigQuery migrations (production backend)
+  postgres/       Postgres migrations (single persistence, ADR-0043)
 integrations/
   openclaw/       AI assistant skill + wrapper
 docs/

@@ -5,6 +5,7 @@ pub mod config;
 pub mod enrichment;
 pub mod google_sheets;
 pub mod idempotency;
+pub mod import;
 pub mod installments;
 pub mod invite;
 pub mod legacy;
@@ -17,6 +18,8 @@ pub mod scenario;
 mod split_payload;
 pub mod splits;
 pub mod storage;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 pub use config::{AppConfig, BackendKind, ConfigPaths};
 pub use installments::{
@@ -30,3 +33,4 @@ pub use models::{
     PlanChangeKind, PlanChangeRecord, PlanScenarioRecord, RuleRecord, RuntimeMetadata,
     TransactionRecord, UncategorizedRow,
 };
+pub use storage::postgres::PostgresStore;

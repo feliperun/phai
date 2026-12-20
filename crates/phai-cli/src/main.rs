@@ -36,6 +36,7 @@ mod category_cmd;
 mod enrich;
 mod forecast_cmd;
 mod human_format;
+mod import_cmd;
 mod installment_anatomy;
 mod mcp;
 mod planning_sheet_apply;
@@ -265,6 +266,9 @@ struct AuthSetupArgs {
     service_account_path: Option<PathBuf>,
     #[arg(long)]
     local_db_path: Option<PathBuf>,
+    /// Postgres connection URL (password is masked in all output).
+    #[arg(long)]
+    database_url: Option<String>,
     #[arg(long)]
     pluggy_start_date: Option<String>,
 }
@@ -272,6 +276,7 @@ struct AuthSetupArgs {
 #[derive(Subcommand)]
 enum AdminCommand {
     Migrate,
+    ImportBigquery(import_cmd::ImportBigqueryArgs),
     ImportLegacy(ImportLegacyArgs),
     Reclassify(ReclassifyArgs),
     /// Name past transactions without a description from the label
@@ -2204,6 +2209,7 @@ impl CardsArgs {
 enum BackendArg {
     Local,
     Bigquery,
+    Postgres,
 }
 
 impl From<BackendArg> for BackendKind {
@@ -2211,6 +2217,7 @@ impl From<BackendArg> for BackendKind {
         match value {
             BackendArg::Local => BackendKind::Local,
             BackendArg::Bigquery => BackendKind::Bigquery,
+            BackendArg::Postgres => BackendKind::Postgres,
         }
     }
 }
@@ -3105,10 +3112,7 @@ fn should_run_auto_check(cli: &Cli) -> bool {
         }
         return false;
     }
-    if matches!(cli.command, Some(Commands::SelfCmd { .. })) {
-        return false;
-    }
-    true
+    !matches!(cli.command, Some(Commands::SelfCmd { .. }))
 }
 
 #[tokio::main]
@@ -3365,7 +3369,9 @@ async fn notify_whatsapp(args: NotifyWhatsappArgs) -> Result<()> {
 async fn auth_setup(args: AuthSetupArgs) -> Result<()> {
     let paths = ConfigPaths::discover()?;
     paths.ensure()?;
-    let mut config = AppConfig::load(&paths)?;
+    // Load from disk only so a runtime `PHAI_DATABASE_URL` is not persisted
+    // into config.toml unless the user passed `--database-url` explicitly.
+    let mut config = AppConfig::load_from_disk(&paths)?;
     config.backend = args.backend.into();
     config.actor_id = args.actor_id;
     config.project_id = args.project_id;
@@ -3382,8 +3388,26 @@ async fn auth_setup(args: AuthSetupArgs) -> Result<()> {
             }
             None
         }
+        // Switching to Postgres: the same applies to the SQLite file.
+        (phai_core::config::BackendKind::Postgres, None) => {
+            if config.local_db_path.is_some() {
+                eprintln!("aviso: local_db_path removido — não necessário com backend postgres");
+            }
+            None
+        }
         // Local backend: keep whatever was set (or None for a fresh install).
         (phai_core::config::BackendKind::Local, None) => config.local_db_path.clone(),
+    };
+    config.database_url = match (&config.backend, args.database_url) {
+        // Explicit flag always wins.
+        (_, Some(url)) => Some(url),
+        // Postgres: keep whatever URL was already configured.
+        (phai_core::config::BackendKind::Postgres, None) => config.database_url.clone(),
+        // Other backends do not use a database URL; drop any stale value.
+        (
+            phai_core::config::BackendKind::Local | phai_core::config::BackendKind::Bigquery,
+            None,
+        ) => None,
     };
     config.pluggy_start_date = args.pluggy_start_date.or(config.pluggy_start_date.clone());
     config.save(&paths)?;
@@ -3393,6 +3417,11 @@ async fn auth_setup(args: AuthSetupArgs) -> Result<()> {
     println!("actor_id: {}", config.actor_id);
     if let Some(db_path) = &config.local_db_path {
         println!("local_db: {}", db_path.display());
+    }
+    if matches!(config.backend, BackendKind::Postgres) {
+        if let Some(url) = config.masked_database_url() {
+            println!("database_url: {url}");
+        }
     }
     Ok(())
 }
@@ -3406,6 +3435,7 @@ async fn run_invite(command: InviteCommand) -> Result<()> {
 async fn run_admin(command: AdminCommand) -> Result<()> {
     match command {
         AdminCommand::Migrate => admin_migrate().await,
+        AdminCommand::ImportBigquery(args) => import_cmd::run(args).await,
         AdminCommand::ImportLegacy(args) => admin_import_legacy(args).await,
         AdminCommand::Reclassify(args) => admin_reclassify(args).await,
         AdminCommand::Relabel(args) => relabel_cmd::run(args).await,
