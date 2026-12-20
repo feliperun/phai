@@ -167,7 +167,8 @@ next run inserts or updates exactly those rows.
 ## 6. Start the one-way push to Neon
 
 After the cutover in step 5 is confirmed, start the one-way push from the
-household Postgres cluster to Neon and check that it is replicating. Tailnet
+household Postgres cluster to Neon and check that it is replicating. The push, the local dumps and the failover
+procedure are in [the Neon failover runbook](neon-failover.md). Tailnet
 access remains the path to the household server.
 
 Only after step 5 is confirmed does the next layer

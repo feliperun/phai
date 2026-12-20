@@ -1,0 +1,10 @@
+# Template: tells the owner that a phai unit failed. Replace NOTIFIER_USER and
+# NOTIFY_COMMAND with the account and command that deliver a message on this
+# server (a chat bridge, mail, ntfy). The other units name it in OnFailure=.
+[Unit]
+Description=Tell the owner that %i failed
+
+[Service]
+Type=oneshot
+User=NOTIFIER_USER
+ExecStart=NOTIFY_COMMAND "phai: %i failed on the household server." "Check: journalctl -u %i -n 30"
