@@ -1,12 +1,12 @@
 ---
 id: phai-postgres-only
 title: "Postgres as the only persistence: delete SQLite, BigQuery and the importer"
-version: 1.0.0
+version: 1.1.0
 status: draft
-date: 2026-12-19
+date: 2026-12-20
 owner: Felipe Broering
 target: phai-run/phai
-baseline: 974bb2cdcc3accbfeb8f7ce54ef91551874b15ee
+baseline: 831a3eb469fd2981a2e6d18bdef26849fac918a9
 follows: phai-postgres-port
 ---
 
@@ -27,6 +27,8 @@ carries Postgres access, and a one-way push of the primary to Neon.
 
 **Precondition:** the owner confirmed step 4 of the `phai-postgres-port` rollout (the import
 verified clean and every install switched). This campaign is not planned before that.
+Confirmed on 2026-12-20: every install that writes runs on Postgres; one dormant install with
+no write in 30 days stays on BigQuery and gets an R4 invite once this lands.
 
 ## Requirements
 
@@ -42,7 +44,8 @@ verified clean and every install switched). This campaign is not planned before 
 ### R2. BigQuery and the importer are gone
 
 - **statement:** `crates/phai-core/src/storage/bigquery.rs`, `schema/bigquery/`,
-  `phai_core::import::bigquery`, `phai admin import-bigquery` and its runbook, `dataset_id`
+  `phai_core::import::bigquery`, `phai admin import-bigquery` and its runbook
+  (`docs/runbooks/bigquery-to-postgres.md`), `dataset_id`
   and the BigQuery use of the service account are deleted. `BackendKind` disappears: the
   configuration needs a `database_url` (or `PHAI_DATABASE_URL`), and a command run without
   one says how to set it. The planning sheet keeps its own Google credential, which is not a
@@ -70,25 +73,32 @@ verified clean and every install switched). This campaign is not planned before 
 
 ### R5. A one-way push keeps an off-site copy on Neon
 
-- **statement:** `ops/neon-push/` holds a script and the systemd service and timer units
-  that dump the primary and restore it over the copy, one way only. The script takes both
-  URLs from the environment of the unit, never from `.env.local`, and refuses to run when
-  source and destination are the same database. A test pushes between two throwaway
-  clusters and checks that the copy equals the source, and that a second push replaces it.
+- **statement:** the push already lives in `ops/household/` (`phai-neon-push`, its units and
+  `docs/runbooks/neon-failover.md`): a full dump of the primary restored over the Neon copy in
+  one transaction, refusing with exit 3 when the copy holds a newer write. This layer makes it
+  testable and closes one gap. The script takes the source as `SOURCE_URL` when set (otherwise
+  the peer-authenticated `SOURCE_DB`, as on the server) and the destination as `NEON_URL`,
+  both from the environment of the unit, never from `.env.local`, and refuses to run when
+  source and destination are the same database. A test runs the script between two throwaway
+  clusters, with the cluster's `bin` directory first on `PATH`, and checks that the copy
+  equals the source, that a second push replaces it, that a newer write on the copy makes it
+  refuse with exit 3, and that equal URLs are refused.
 - **proof:** command: scripts/cargo-test-nonempty.sh -p phai-core --features test-support neon_push
 
 ### R6. Docs and CI describe one persistence
 
 - **statement:** `docs/ARCHITECTURE.md`, `docs/ABSTRACTIONS.md`, `README.md` and
   `AGENTS.md` describe Postgres as the only persistence, the throwaway cluster for tests and
-  the push to Neon; none of them presents SQLite or BigQuery as current. CI needs no GCP
+  the push to Neon (pointing to `docs/runbooks/neon-failover.md`); none of them presents SQLite
+  or BigQuery as current. CI needs no GCP
   secret and runs every test on the throwaway cluster.
 - **proof:** command: ! grep -qi "bigquery" README.md && grep -qi "neon" docs/ARCHITECTURE.md && grep -q PHAI_TEST_PG_BIN .github/workflows/ci.yml
 
 ## Non-goals
 
 - Deleting the BigQuery dataset or the GCP project: a later decision of the owner.
-- Installing the push timer on the household server or switching installs: operator steps.
+- Changing the units installed on the household server or switching installs: operator steps
+  (the push and the daily dump already run there).
 - Changing reports, the web app or the CLI behavior beyond what the removal requires.
 
 ## Constraints
