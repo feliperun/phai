@@ -3112,10 +3112,7 @@ fn should_run_auto_check(cli: &Cli) -> bool {
         }
         return false;
     }
-    if matches!(cli.command, Some(Commands::SelfCmd { .. })) {
-        return false;
-    }
-    true
+    !matches!(cli.command, Some(Commands::SelfCmd { .. }))
 }
 
 #[tokio::main]
