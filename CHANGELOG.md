@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.46.0](https://github.com/feliperun/phai/compare/v5.45.0...v5.46.0) (2026-12-20)
+
+
+### Features
+
+* **storage:** Postgres backend with a verified BigQuery import ([4ba0a07](https://github.com/feliperun/phai/commit/4ba0a07575bc80a96f3bddd18dea5e67f75927c5))
+
 ## [5.45.0](https://github.com/feliperun/phai/compare/v5.44.0...v5.45.0) (2026-11-11)
 
 
