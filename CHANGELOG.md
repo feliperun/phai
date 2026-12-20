@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.46.1](https://github.com/feliperun/phai/compare/v5.46.0...v5.46.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* leave income out of the pulse bills and show the sync time in the host time zone ([b47b178](https://github.com/feliperun/phai/commit/b47b17801ce355a1988cc4903b009686260cc609))
+
 ## [5.46.0](https://github.com/feliperun/phai/compare/v5.45.0...v5.46.0) (2026-12-20)
 
 
