@@ -1,16 +1,13 @@
-//! Shared LocalStore/PostgresStore parity tests.
+//! Shared store behavior tests.
 //!
-//! Each behavior is expressed once as a shared async body over `FinanceStore`
-//! and executed against both backends: `LocalStore` on a temporary SQLite file
-//! and `PostgresStore` on the throwaway PostgreSQL cluster.
+//! Each behavior is expressed once as an async body over `FinanceStore` and
+//! executed against `PostgresStore` on the throwaway PostgreSQL cluster.
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
-use phai_core::config::AppConfig;
 use phai_core::models::{
     AccountRecord, AccountSnapshotRecord, CategoryRecord, ForecastRecord, ForecastTemplateRecord,
     PlanChangeRecord, PlanScenarioRecord, RuleRecord, TransactionRecord,
 };
-use phai_core::storage::local::LocalStore;
 use phai_core::storage::postgres::PostgresStore;
 use phai_core::storage::{validate_table_name, FinanceStore};
 use phai_core::test_support::postgres::PostgresCluster;
@@ -20,16 +17,16 @@ use serial_test::serial;
 use std::fs;
 use std::path::PathBuf;
 
-fn schema_dir(backend: &str) -> PathBuf {
+fn schema_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
         .join("schema")
-        .join(backend)
+        .join("postgres")
 }
 
-async fn apply_schema(store: &dyn FinanceStore, backend: &str) {
-    let dir = schema_dir(backend);
+async fn apply_schema(store: &dyn FinanceStore) {
+    let dir = schema_dir();
     let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
         .unwrap_or_else(|err| panic!("read schema dir {}: {err}", dir.display()))
         .map(|entry| entry.expect("schema entry").path())
@@ -47,22 +44,10 @@ async fn apply_schema(store: &dyn FinanceStore, backend: &str) {
     }
 }
 
-async fn setup_local() -> (tempfile::TempDir, LocalStore) {
-    let dir = tempfile::tempdir().expect("create temp dir for local store");
-    let config = AppConfig {
-        local_db_path: Some(dir.path().join("phai.db")),
-        actor_id: "test".to_string(),
-        ..AppConfig::default()
-    };
-    let store = LocalStore::new(config).expect("create LocalStore");
-    apply_schema(&store, "sqlite").await;
-    (dir, store)
-}
-
 async fn setup_postgres() -> (PostgresCluster, PostgresStore) {
     let cluster = PostgresCluster::start().expect("start throwaway Postgres cluster");
     let store = PostgresStore::new(cluster.url()).expect("create PostgresStore");
-    apply_schema(&store, "postgres").await;
+    apply_schema(&store).await;
     (cluster, store)
 }
 
@@ -914,22 +899,10 @@ async fn parity_migrations_bookkeeping(store: &dyn FinanceStore) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn store_parity_transactions_upsert_and_dedup_local() {
-    let (_dir, store) = setup_local().await;
-    parity_transactions_upsert_and_dedup(&store).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 #[serial]
 async fn store_parity_transactions_upsert_and_dedup_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_transactions_upsert_and_dedup(&store).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn store_parity_snapshots_local() {
-    let (_dir, store) = setup_local().await;
-    parity_snapshots(&store).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -940,22 +913,10 @@ async fn store_parity_snapshots_postgres() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn store_parity_rules_local() {
-    let (_dir, store) = setup_local().await;
-    parity_rules(&store).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 #[serial]
 async fn store_parity_rules_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_rules(&store).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn store_parity_categories_local() {
-    let (_dir, store) = setup_local().await;
-    parity_categories(&store).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -966,12 +927,6 @@ async fn store_parity_categories_postgres() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn store_parity_forecasts_and_templates_local() {
-    let (_dir, store) = setup_local().await;
-    parity_forecasts_and_templates(&store).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 #[serial]
 async fn store_parity_forecasts_and_templates_postgres() {
     let (_cluster, store) = setup_postgres().await;
@@ -979,22 +934,10 @@ async fn store_parity_forecasts_and_templates_postgres() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn store_parity_plan_scenarios_and_changes_local() {
-    let (_dir, store) = setup_local().await;
-    parity_plan_scenarios_and_changes(&store).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 #[serial]
 async fn store_parity_plan_scenarios_and_changes_postgres() {
     let (_cluster, store) = setup_postgres().await;
     parity_plan_scenarios_and_changes(&store).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn store_parity_migrations_bookkeeping_local() {
-    let (_dir, store) = setup_local().await;
-    parity_migrations_bookkeeping(&store).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
