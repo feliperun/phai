@@ -5,8 +5,9 @@ use predicates::prelude::*;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use tempfile::TempDir;
 
 fn cargo_bin() -> Command {
@@ -132,12 +133,20 @@ fn pg_query_vars(
     for (name, value) in vars {
         cmd.arg("-v").arg(format!("{name}={value}"));
     }
-    let output = cmd
-        .arg("-c")
-        .arg(sql)
+    cmd.arg("-f")
+        .arg("-")
         .env("LC_ALL", "C")
-        .output()
-        .expect("run psql query");
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().expect("start psql query");
+    child
+        .stdin
+        .take()
+        .expect("psql stdin")
+        .write_all(sql.as_bytes())
+        .expect("write psql query");
+    let output = child.wait_with_output().expect("run psql query");
     assert!(
         output.status.success(),
         "psql query failed:\n{sql}\nstdout:\n{}\nstderr:\n{}",
