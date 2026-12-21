@@ -1,6 +1,6 @@
 //! Thin Google Sheets API v4 client for the planning sheet (ADR-0041).
 //!
-//! Authenticates with the same service account as the BigQuery backend; the
+//! Authenticates with the planning sheet's own service account credential; the
 //! person shares their spreadsheet with that account as an editor. Only the
 //! handful of calls the planning sheet needs are wrapped: list tabs, read
 //! tabs, and replace tabs (create, clear, write, format) in batches.

@@ -188,7 +188,7 @@ pub(crate) async fn build_chart_data(
     // per-month union of [max(today+1, month_start), month_end] is exactly
     // [today+1, window_end] (past months elapsed, so contribute nothing), so a
     // single query feeds them all — this was the chart's dominant latency
-    // (~one BigQuery round-trip per month). Bucketed in-memory in the loop.
+    // (~one query round-trip per month). Bucketed in-memory in the loop.
     let upcoming: Vec<ForecastRecord> = if with_forecast {
         let lower = today.succ_opt().unwrap_or(today);
         let window_end = last_day_of_month(*window.last().expect("non-empty window"))?;
@@ -212,7 +212,7 @@ pub(crate) async fn build_chart_data(
 
     // Prefetch the realized checking balance for every past/current month-end
     // CONCURRENTLY (each is an independent snapshot lookup), instead of awaiting
-    // one BigQuery round-trip per month inside the loop — the chart's remaining
+    // one query round-trip per month inside the loop — the chart's remaining
     // latency after the forecast batch. Future months have no realized balance.
     let realized_targets: Vec<Option<NaiveDate>> = window
         .iter()

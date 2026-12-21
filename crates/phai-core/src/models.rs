@@ -64,11 +64,10 @@ pub struct TransactionRecord {
     #[serde(default)]
     pub purpose: Option<String>,
     pub amount: Decimal,
-    /// Exact integer cents (`amount * 100`). Populated on the write path
-    /// for BigQuery upserts (NUMERIC parity) and derived automatically by
-    /// SQLite's VIRTUAL generated column. Read paths leave this `None` —
-    /// callers that need cents should query the SQL view directly via
-    /// `amount_cents` rather than going through this field. See ADR-0012.
+    /// Exact integer cents (`amount * 100`), derived automatically by the
+    /// Postgres generated column. Read paths leave this `None` — callers that
+    /// need cents should query the SQL view directly via `amount_cents` rather
+    /// than going through this field. See ADR-0012.
     #[serde(default)]
     pub amount_cents: Option<i64>,
     pub tx_type: String,
@@ -671,9 +670,8 @@ mod tests {
     }
 
     #[test]
-    fn parse_datetime_bigquery_format_timestamp_micros() {
-        // BigQuery FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', ...) produces
-        // microsecond-precision RFC3339 like "2026-04-15T12:30:45.123456Z".
+    fn parse_datetime_rfc3339_micros() {
+        // Microsecond-precision RFC3339 like "2026-04-15T12:30:45.123456Z".
         let dt = parse_datetime_or_now(Some("2026-04-15T12:30:45.123456Z"));
         assert_eq!(dt.year(), 2026);
         assert_eq!(dt.month(), 4);
