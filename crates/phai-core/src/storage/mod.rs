@@ -1,4 +1,4 @@
-use crate::config::{AppConfig, BackendKind};
+use crate::config::AppConfig;
 use crate::enrichment::types::CnpjInfo;
 use crate::models::{
     AccountRecord, AccountSnapshotRecord, AuditEvent, BudgetStatusRow, CardClosedTransactionRow,
@@ -17,7 +17,6 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use std::collections::BTreeSet;
 
-pub mod bigquery;
 pub mod postgres;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -393,18 +392,11 @@ pub trait FinanceStore {
 }
 
 pub async fn open_store(config: &AppConfig) -> Result<Box<dyn FinanceStore>> {
-    match config.effective_backend() {
-        BackendKind::Bigquery => Ok(Box::new(
-            bigquery::BigQueryStore::new(config.clone()).await?,
-        )),
-        BackendKind::Postgres => {
-            let url = config
-                .effective_database_url()
-                .context("database_url não configurado para backend postgres")?;
-            let masked = crate::config::mask_database_url(&url);
-            let store = postgres::PostgresStore::new(&url)
-                .with_context(|| format!("Falha ao abrir store Postgres em {masked}"))?;
-            Ok(Box::new(store))
-        }
-    }
+    let url = config
+        .effective_database_url()
+        .context("database_url não configurado para backend postgres")?;
+    let masked = crate::config::mask_database_url(&url);
+    let store = postgres::PostgresStore::new(&url)
+        .with_context(|| format!("Falha ao abrir store Postgres em {masked}"))?;
+    Ok(Box::new(store))
 }
