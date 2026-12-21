@@ -221,30 +221,24 @@ enum AuthCommand {
 
 #[derive(Subcommand)]
 enum InviteCommand {
-    /// Seal a BigQuery service account + coordinates into an encrypted invite.
+    /// Seal a Postgres URL for the member role into an encrypted invite.
     Create(InviteCreateArgs),
 }
 
 #[derive(Args)]
 struct InviteCreateArgs {
-    /// Dedicated service-account JSON to embed (Data Editor + Job User only).
+    /// Postgres connection URL for the member role.
     #[arg(long)]
-    service_account_path: PathBuf,
+    database_url: String,
     /// Audit actor for the target device.
     #[arg(long)]
     actor_id: String,
     /// Friendly label for the target device, shown during activation.
     #[arg(long)]
     label: String,
-    /// Capability hint surfaced in the UI. The real grant is the SA's GCP role.
+    /// Capability hint surfaced in the UI. The real grant is the member role.
     #[arg(long, default_value = "rw")]
     role: String,
-    /// GCP project id. Defaults to the owner's configured project.
-    #[arg(long)]
-    project_id: Option<String>,
-    /// BigQuery dataset id. Defaults to the owner's configured dataset.
-    #[arg(long)]
-    dataset_id: Option<String>,
     /// Read the passphrase from the first line of stdin instead of prompting
     /// (for scripting). Otherwise phai prompts twice with hidden input.
     #[arg(long)]
@@ -3415,50 +3409,32 @@ async fn run_sync(command: SyncCommand) -> Result<()> {
 }
 
 async fn invite_create(args: InviteCreateArgs) -> Result<()> {
-    let paths = ConfigPaths::discover()?;
-    let owner_config = AppConfig::load(&paths).ok();
-
-    let project_id = args
-        .project_id
-        .or_else(|| owner_config.as_ref().and_then(|c| c.project_id.clone()))
-        .context("--project-id não informado e nenhum project configurado")?;
-    let dataset_id = args
-        .dataset_id
-        .or_else(|| owner_config.as_ref().and_then(|c| c.dataset_id.clone()))
-        .context("--dataset-id não informado e nenhum dataset configurado")?;
-
-    let raw = fs::read_to_string(&args.service_account_path).with_context(|| {
-        format!(
-            "Falha ao ler service account em {}",
-            args.service_account_path.display()
-        )
-    })?;
-    let service_account: Value =
-        serde_json::from_str(&raw).context("service account não é um JSON válido")?;
-    if service_account.get("private_key").is_none() || service_account.get("client_email").is_none()
-    {
-        bail!("JSON não parece uma chave de service account (faltam private_key/client_email)");
+    if args.database_url.trim().is_empty() {
+        bail!("--database-url não pode ser vazio");
     }
-
     let passphrase = read_invite_passphrase(args.passphrase_stdin)?;
-    let invite = phai_core::Invite::new(
-        project_id,
-        dataset_id,
-        args.actor_id,
-        args.role,
-        service_account,
-        args.label,
-    );
+    let invite = phai_core::Invite::new(args.database_url, args.actor_id, args.role, args.label);
     let token = phai_core::seal_invite(&invite, &passphrase)?;
+    let (stdout, stderr) = invite_create_output(&invite, &token);
 
     // Token to stdout so it can be piped/saved; guidance to stderr.
-    println!("{token}");
-    eprintln!();
-    eprintln!("Convite cifrado gerado. Envie a chave acima e a senha por canais separados.");
-    eprintln!(
-        "Quem tiver a chave + a senha tem acesso de escrita ao dataset — trate como segredo."
-    );
+    print!("{stdout}");
+    eprint!("{stderr}");
     Ok(())
+}
+
+/// Render `invite create` output, masking the database password everywhere.
+fn invite_create_output(invite: &phai_core::Invite, token: &str) -> (String, String) {
+    let masked_url = phai_core::config::mask_database_url(&invite.database_url);
+    let stdout = format!("{token}\n");
+    let stderr = format!(
+        "\nConvite cifrado gerado para {} ({}).\n\
+         database_url: {masked_url}\n\
+         Envie a chave acima e a senha por canais separados.\n\
+         Quem tiver a chave + a senha tem acesso de escrita ao banco — trate como segredo.\n",
+        invite.actor_id, invite.label
+    );
+    (stdout, stderr)
 }
 
 /// Collect the invite passphrase, either from the first line of stdin (for
@@ -10124,9 +10100,9 @@ impl NaiveDateSat for NaiveDate {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_human_review, effective_review_human_limit, merge_transactions, parse_closing_day,
-        report_output_format, resolve_sync_from, write_csv_from_value, Cli, Commands,
-        HumanReviewPatch, MergeTransactionsArgs, ReportCommand, ReportOutputFormat,
+        apply_human_review, effective_review_human_limit, invite_create_output, merge_transactions,
+        parse_closing_day, report_output_format, resolve_sync_from, write_csv_from_value, Cli,
+        Commands, HumanReviewPatch, MergeTransactionsArgs, ReportCommand, ReportOutputFormat,
     };
     use chrono::NaiveDate;
     use clap::Parser;
@@ -10279,6 +10255,18 @@ mod tests {
             .await
             .unwrap();
         (cluster, config, store)
+    }
+
+    #[test]
+    fn invite_postgres_create_output_never_contains_password() {
+        let url = "postgres://phai_member:s3cret-pass@db.example:5432/phai?sslmode=require";
+        let invite = phai_core::Invite::new(url, "esposa", "rw", "MacBook Esposa");
+        let token = phai_core::seal_invite(&invite, "invite-pass").unwrap();
+        let (stdout, stderr) = invite_create_output(&invite, &token);
+
+        assert!(!stdout.contains("s3cret-pass"));
+        assert!(!stderr.contains("s3cret-pass"));
+        assert!(stderr.contains("postgres://phai_member:***@db.example:5432/phai?sslmode=require"));
     }
 
     // ── Review save flow tests (headless) ─────────────────────────

@@ -179,7 +179,7 @@ const BIGQUERY_MIGRATIONS: [Migration; 43] = [
     ),
 ];
 
-const POSTGRES_MIGRATIONS: [Migration; 45] = [
+const POSTGRES_MIGRATIONS: [Migration; 46] = [
     (
         "001_initial",
         include_str!("../../../schema/postgres/001_initial.sql"),
@@ -360,6 +360,10 @@ const POSTGRES_MIGRATIONS: [Migration; 45] = [
         "045_receipt_items",
         include_str!("../../../schema/postgres/045_receipt_items.sql"),
     ),
+    (
+        "046_member_role",
+        include_str!("../../../schema/postgres/046_member_role.sql"),
+    ),
 ];
 
 fn backend_migrations(backend: BackendKind) -> &'static [Migration] {
@@ -439,6 +443,9 @@ mod tests {
         assert!(POSTGRES_MIGRATIONS
             .iter()
             .any(|(version, _)| *version == "045_receipt_items"));
+        assert!(POSTGRES_MIGRATIONS
+            .iter()
+            .any(|(version, _)| *version == "046_member_role"));
     }
 
     #[test]

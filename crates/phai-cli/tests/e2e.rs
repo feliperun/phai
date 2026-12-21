@@ -5392,9 +5392,9 @@ fn mcp_serves_reports_over_stdio() {
     assert!(status.success());
 }
 
-/// `phai invite create` reads a passphrase off stdin, seals the service account
-/// into a `PHAI1E-` token, and prints only the token on stdout (guidance goes to
-/// stderr). The owner's configured project/dataset can be overridden by flags.
+/// `phai invite create` reads a passphrase off stdin, seals the Postgres URL into
+/// a `PHAI1E-` token, prints only the token on stdout, and masks the password
+/// everywhere (including stderr guidance).
 #[test]
 fn invite_create_emits_sealed_token() {
     use std::io::Write;
@@ -5403,29 +5403,23 @@ fn invite_create_emits_sealed_token() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    let sa_path = temp.path().join("phai-family.json");
-    write_file(
-        &sa_path,
-        r#"{"type":"service_account","project_id":"demo","private_key":"-----FAKE-----","client_email":"phai-family@demo.iam.gserviceaccount.com"}"#,
-    );
+    let database_url =
+        "postgres://phai_member:invite-secret-pw@db.example:5432/phai?sslmode=require";
 
     let mut cmd = cargo_bin();
     let mut child = envs(&mut cmd, &config_dir, &data_dir)
         .arg("invite")
         .arg("create")
-        .arg("--service-account-path")
-        .arg(&sa_path)
+        .arg("--database-url")
+        .arg(database_url)
         .arg("--actor-id")
         .arg("esposa")
         .arg("--label")
         .arg("MacBook Esposa")
-        .arg("--project-id")
-        .arg("demo")
-        .arg("--dataset-id")
-        .arg("phai")
         .arg("--passphrase-stdin")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("spawn phai invite create");
 
@@ -5438,50 +5432,45 @@ fn invite_create_emits_sealed_token() {
 
     let out = child.wait_with_output().expect("wait");
     assert!(out.status.success(), "invite create should succeed");
-    let token = String::from_utf8(out.stdout)
-        .expect("utf8")
-        .trim()
-        .to_string();
+    let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
+    let stderr = String::from_utf8(out.stderr).expect("utf8 stderr");
+    assert!(!stdout.contains("invite-secret-pw"));
+    assert!(!stderr.contains("invite-secret-pw"));
+    assert!(stderr.contains("postgres://phai_member:***@db.example:5432/phai?sslmode=require"));
+    let token = stdout.trim().to_string();
     assert!(
         token.starts_with("PHAI1E-"),
         "stdout must be just the token, got: {token}"
     );
 
-    // The emitted token decrypts back to the same coordinates with the passphrase.
+    // The emitted token decrypts back to the same URL and actor with the passphrase.
     let invite = phai_core::open_invite(&token, "hunter2pass").expect("open invite");
-    assert_eq!(invite.project_id, "demo");
-    assert_eq!(invite.dataset_id, "phai");
+    assert_eq!(invite.database_url, database_url);
     assert_eq!(invite.actor_id, "esposa");
     assert_eq!(invite.role, "rw");
     assert!(phai_core::open_invite(&token, "wrong").is_err());
 }
 
-/// A JSON file that is not a service-account key is rejected before any sealing.
+/// An empty database URL is rejected before any sealing.
 #[test]
-fn invite_create_rejects_non_service_account_json() {
+fn invite_create_rejects_empty_database_url() {
     use std::io::Write;
     use std::process::Stdio;
 
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    let sa_path = temp.path().join("not-a-key.json");
-    write_file(&sa_path, r#"{"hello":"world"}"#);
 
     let mut cmd = cargo_bin();
     let mut child = envs(&mut cmd, &config_dir, &data_dir)
         .arg("invite")
         .arg("create")
-        .arg("--service-account-path")
-        .arg(&sa_path)
+        .arg("--database-url")
+        .arg("")
         .arg("--actor-id")
         .arg("esposa")
         .arg("--label")
         .arg("Test")
-        .arg("--project-id")
-        .arg("demo")
-        .arg("--dataset-id")
-        .arg("phai")
         .arg("--passphrase-stdin")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -5497,7 +5486,7 @@ fn invite_create_rejects_non_service_account_json() {
         .expect("write");
 
     let out = child.wait_with_output().expect("wait");
-    assert!(!out.status.success(), "non-SA JSON must be rejected");
+    assert!(!out.status.success(), "empty database URL must be rejected");
 }
 
 // ---------------------------------------------------------------------------

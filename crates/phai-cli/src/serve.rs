@@ -2782,8 +2782,8 @@ async fn get_status(State(state): Store) -> impl IntoResponse {
 }
 
 /// `POST /api/activate` — decrypt an invite with its passphrase, persist the
-/// embedded BigQuery service account + config, and hot-swap the store actor so
-/// the running process serves the shared dataset without a restart.
+/// embedded Postgres URL + config, and hot-swap the store actor so the running
+/// process serves the shared database without a restart.
 async fn post_activate(
     State(state): Store,
     Json(req): Json<ActivateRequest>,
@@ -2813,36 +2813,19 @@ async fn post_activate(
     Json(serde_json::json!({ "ok": true, "label": invite.label })).into_response()
 }
 
-/// Persist a decrypted invite: write the embedded service-account key (0600),
-/// then save a BigQuery [`AppConfig`] pointing at it. Returns the saved config.
+/// Persist a decrypted invite as a Postgres [`AppConfig`]. Returns the saved
+/// config.
 fn persist_activation(paths: &ConfigPaths, invite: &phai_core::Invite) -> Result<AppConfig> {
     paths.ensure()?;
-    let sa_path = paths.config_dir.join("service-account.json");
-    let sa_bytes =
-        serde_json::to_vec_pretty(&invite.service_account).context("serializar service account")?;
-    write_secret_file(&sa_path, &sa_bytes)?;
 
     let mut config = AppConfig::load(paths).unwrap_or_default();
-    config.backend = BackendKind::Bigquery;
-    config.project_id = Some(invite.project_id.clone());
-    config.dataset_id = Some(invite.dataset_id.clone());
+    config.backend = BackendKind::Postgres;
+    config.project_id = None;
+    config.dataset_id = None;
+    config.database_url = Some(invite.database_url.clone());
     config.actor_id = invite.actor_id.clone();
-    config.service_account_path = Some(sa_path);
     config.save(paths)?;
     Ok(config)
-}
-
-/// Write `bytes` to `path`, restricting it to the owner (0600) on Unix — used
-/// for the activated service-account key and config.
-fn write_secret_file(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
-    std::fs::write(path, bytes).with_context(|| format!("Falha ao gravar {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("Falha ao definir permissões em {}", path.display()))?;
-    }
-    Ok(())
 }
 
 /// `POST /api/sync` — pull fresh transactions from Pluggy by running the same
@@ -4665,37 +4648,34 @@ mod tests {
     }
 
     #[test]
-    fn persist_activation_writes_bigquery_config_and_locked_key() {
+    fn persist_activation_writes_postgres_config() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = temp_paths(tmp.path());
-        let invite = phai_core::Invite::new(
-            "demo-proj",
-            "phai",
-            "esposa",
-            "rw",
-            serde_json::json!({"type": "service_account", "private_key": "FAKE"}),
-            "MacBook Esposa",
-        );
+        let url = "postgres://phai_member:synthetic-pass@db.example:5432/phai";
+        let invite = phai_core::Invite::new(url, "esposa", "rw", "MacBook Esposa");
 
         let config = persist_activation(&paths, &invite).unwrap();
 
-        assert!(matches!(config.backend, BackendKind::Bigquery));
-        assert_eq!(config.project_id.as_deref(), Some("demo-proj"));
-        assert_eq!(config.dataset_id.as_deref(), Some("phai"));
+        assert!(matches!(config.backend, BackendKind::Postgres));
+        assert_eq!(config.database_url.as_deref(), Some(url));
         assert_eq!(config.actor_id, "esposa");
+        assert_eq!(config.project_id, None);
+        assert_eq!(config.dataset_id, None);
 
-        let sa_path = tmp.path().join("service-account.json");
-        assert!(sa_path.exists(), "service account key must be written");
-        // Config is reloadable and stays BigQuery on the next boot.
+        // Config is reloadable and stays Postgres on the next boot.
         let reloaded = AppConfig::load(&paths).unwrap();
-        assert!(matches!(reloaded.backend, BackendKind::Bigquery));
+        assert!(matches!(reloaded.backend, BackendKind::Postgres));
+        assert_eq!(reloaded.database_url.as_deref(), Some(url));
         assert_eq!(reloaded.actor_id, "esposa");
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&sa_path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600, "key must be owner-only");
+            let mode = std::fs::metadata(&paths.config_file)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "config must be owner-only");
         }
     }
 
@@ -4703,20 +4683,14 @@ mod tests {
     fn activation_round_trips_from_a_sealed_invite() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = temp_paths(tmp.path());
-        let invite = phai_core::Invite::new(
-            "p",
-            "phai",
-            "esposa",
-            "rw",
-            serde_json::json!({"type": "service_account"}),
-            "Device",
-        );
+        let url = "postgres://phai_member:synthetic-pass@db.example:5432/phai";
+        let invite = phai_core::Invite::new(url, "esposa", "rw", "Device");
         let token = phai_core::seal_invite(&invite, "s3nha").unwrap();
 
         // The bridge opens the token exactly as `/api/activate` does.
         let opened = phai_core::open_invite(&token, "s3nha").unwrap();
         let config = persist_activation(&paths, &opened).unwrap();
-        assert_eq!(config.project_id.as_deref(), Some("p"));
+        assert_eq!(config.database_url.as_deref(), Some(url));
     }
 
     // ── bridge_identity_response ───────────────────────────────────────────
