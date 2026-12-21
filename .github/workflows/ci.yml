@@ -29,7 +29,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --all-targets --all-features
+        run: cargo clippy --all-targets --all-features -- -D warnings
 
       - name: Test
         run: |
@@ -40,7 +40,7 @@ jobs:
             PG_BIN="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -n 1)"
           fi
           export PHAI_TEST_PG_BIN="$PG_BIN"
-          cargo test --workspace --features phai-core/test-support
+          cargo test --workspace --all-features
 
   audit:
     name: Security Audit

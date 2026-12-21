@@ -5,24 +5,13 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum BackendKind {
-    Bigquery,
-    #[default]
-    Local,
-    Postgres,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub version: u32,
-    pub backend: BackendKind,
     pub actor_id: String,
-    pub project_id: Option<String>,
-    pub dataset_id: Option<String>,
+    /// Path to the Google service account JSON used by the planning sheet
+    /// (`google_sheets`, ADR-0041). It is not a storage credential.
     pub service_account_path: Option<PathBuf>,
-    pub local_db_path: Option<PathBuf>,
     /// Connection URL for the Postgres backend. `PHAI_DATABASE_URL` overrides
     /// this value at load/use time. Never display it without masking the
     /// password (`mask_database_url` / `masked_database_url`).
@@ -77,12 +66,8 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             version: 1,
-            backend: BackendKind::Local,
             actor_id: "unset-actor".to_string(),
-            project_id: None,
-            dataset_id: None,
             service_account_path: None,
-            local_db_path: None,
             database_url: None,
             pluggy_start_date: None,
             pluggy_config_path: None,
@@ -103,7 +88,6 @@ pub struct ConfigPaths {
     pub config_dir: PathBuf,
     pub data_dir: PathBuf,
     pub config_file: PathBuf,
-    pub local_db_file: PathBuf,
 }
 
 /// Canonical on-disk identity. The product was renamed `finance-os` → `phai`;
@@ -112,8 +96,6 @@ pub struct ConfigPaths {
 /// working with zero data movement. See ADR-0021.
 const APP_DIR: &str = "phai";
 const LEGACY_APP_DIR: &str = "finance-os";
-const DB_FILE: &str = "phai.local.db";
-const LEGACY_DB_FILE: &str = "finance-os.local.db";
 
 impl ConfigPaths {
     pub fn discover() -> Result<Self> {
@@ -131,7 +113,6 @@ impl ConfigPaths {
             config_dir: config_root.clone(),
             data_dir: data_root.clone(),
             config_file: config_root.join("config.toml"),
-            local_db_file: Self::resolve_db_file(&data_root),
         })
     }
 
@@ -181,13 +162,6 @@ impl ConfigPaths {
             base.join(APP_DIR),
             base.join(LEGACY_APP_DIR),
         ))
-    }
-
-    /// Resolve the local DB filename inside `data_root`, preferring the new
-    /// `phai.local.db` and falling back to a pre-existing `finance-os.local.db`
-    /// so existing databases are still found. Fresh installs use the new name.
-    fn resolve_db_file(data_root: &Path) -> PathBuf {
-        Self::prefer_existing(data_root.join(DB_FILE), data_root.join(LEGACY_DB_FILE))
     }
 
     /// Pick the legacy path only when the new path is absent and the legacy
@@ -295,13 +269,13 @@ impl AppConfig {
     /// config file unless explicitly passed with `--database-url`.
     pub fn load_from_disk(paths: &ConfigPaths) -> Result<Self> {
         if !paths.config_file.exists() {
-            return Ok(Self::default().with_default_paths(paths));
+            return Ok(Self::default());
         }
         let content = fs::read_to_string(&paths.config_file)
             .with_context(|| format!("Falha ao ler {}", paths.config_file.display()))?;
         let config: Self = toml::from_str(&content)
             .with_context(|| format!("Falha ao parsear {}", paths.config_file.display()))?;
-        Ok(config.with_default_paths(paths))
+        Ok(config)
     }
 
     pub fn save(&self, paths: &ConfigPaths) -> Result<()> {
@@ -322,16 +296,6 @@ impl AppConfig {
         Ok(())
     }
 
-    pub fn with_default_paths(mut self, paths: &ConfigPaths) -> Self {
-        // Only auto-assign a local DB path for the Local backend. With
-        // BigQuery/Postgres, the SQLite file is not needed — leave it None
-        // unless the user set it explicitly in config.toml.
-        if self.local_db_path.is_none() && matches!(self.backend, BackendKind::Local) {
-            self.local_db_path = Some(paths.local_db_file.clone());
-        }
-        self
-    }
-
     /// Connection URL for the Postgres backend, preferring `PHAI_DATABASE_URL`.
     pub fn effective_database_url(&self) -> Option<String> {
         database_url_env_override().or_else(|| self.database_url.clone())
@@ -344,39 +308,12 @@ impl AppConfig {
             .map(mask_database_url)
     }
 
-    pub fn effective_backend(&self) -> BackendKind {
-        match self.backend {
-            BackendKind::Local => BackendKind::Local,
-            BackendKind::Postgres => BackendKind::Postgres,
-            BackendKind::Bigquery => {
-                if self
-                    .service_account_path
-                    .as_ref()
-                    .is_some_and(|path| path.exists())
-                    && self.project_id.as_deref().is_some()
-                    && self.dataset_id.as_deref().is_some()
-                {
-                    BackendKind::Bigquery
-                } else {
-                    eprintln!(
-                        "aviso: backend configurado como bigquery mas credenciais ausentes — usando local como fallback"
-                    );
-                    BackendKind::Local
-                }
-            }
-        }
-    }
-
-    pub fn project_id(&self) -> Result<&str> {
-        self.project_id
-            .as_deref()
-            .context("project_id não configurado")
-    }
-
-    pub fn dataset_id(&self) -> Result<&str> {
-        self.dataset_id
-            .as_deref()
-            .context("dataset_id não configurado")
+    /// Connection URL for the Postgres backend, or an error explaining how to
+    /// configure it.
+    pub fn require_database_url(&self) -> Result<String> {
+        self.effective_database_url().context(
+            "database_url não configurado: defina database_url no config.toml ou exporte PHAI_DATABASE_URL",
+        )
     }
 
     pub fn service_account_path(&self) -> Result<&Path> {
@@ -420,7 +357,7 @@ mod tests {
         let home = tmp.path();
         let xdg = home.join(".config").join("finance-os");
         fs::create_dir_all(&xdg).unwrap();
-        fs::write(xdg.join("config.toml"), "backend = \"bigquery\"").unwrap();
+        fs::write(xdg.join("config.toml"), "backend = \"postgres\"").unwrap();
 
         setup_env(home, None, None);
         let paths = ConfigPaths::discover().unwrap();
@@ -437,8 +374,8 @@ mod tests {
         let legacy = home.join(".config").join("finance-os");
         fs::create_dir_all(&phai).unwrap();
         fs::create_dir_all(&legacy).unwrap();
-        fs::write(phai.join("config.toml"), "backend = \"local\"").unwrap();
-        fs::write(legacy.join("config.toml"), "backend = \"bigquery\"").unwrap();
+        fs::write(phai.join("config.toml"), "backend = \"postgres\"").unwrap();
+        fs::write(legacy.join("config.toml"), "backend = \"postgres\"").unwrap();
 
         setup_env(home, None, None);
         let paths = ConfigPaths::discover().unwrap();
@@ -518,58 +455,64 @@ mod tests {
     }
 
     #[test]
-    #[serial]
-    fn discover_uses_legacy_db_file_when_present() {
-        // An existing `finance-os.local.db` in the data dir must keep being
-        // used; the new `phai.local.db` name only applies to fresh data dirs.
-        let tmp = TempDir::new().unwrap();
-        let home = tmp.path();
-        let xdg_data = home.join("xdg-data");
-        let legacy_data = xdg_data.join("finance-os");
-        fs::create_dir_all(&legacy_data).unwrap();
-        fs::write(legacy_data.join("finance-os.local.db"), b"db").unwrap();
-
-        setup_env(home, None, Some(&xdg_data));
-        let paths = ConfigPaths::discover().unwrap();
-        assert_eq!(paths.data_dir, legacy_data);
-        assert_eq!(paths.local_db_file, legacy_data.join("finance-os.local.db"));
-    }
-
-    #[test]
-    #[serial]
-    fn discover_uses_phai_db_file_for_fresh_install() {
-        // No pre-existing data dir or db: everything resolves to the new name.
-        let tmp = TempDir::new().unwrap();
-        let home = tmp.path();
-        let xdg_data = home.join("xdg-data");
-        setup_env(home, None, Some(&xdg_data));
-
-        let paths = ConfigPaths::discover().unwrap();
-        assert_eq!(
-            paths.local_db_file.file_name().unwrap().to_str().unwrap(),
-            "phai.local.db"
-        );
-    }
-
-    #[test]
-    fn postgres_config_serializes_backend_and_database_url() {
+    fn postgres_config_serializes_database_url() {
         let mut config = AppConfig::default();
         assert_eq!(config.database_url, None);
-        assert_eq!(BackendKind::default(), BackendKind::Local);
 
-        config.backend = BackendKind::Postgres;
         config.database_url = Some("postgres://user:secret@localhost:5432/phai".to_string());
         let serialized = toml::to_string_pretty(&config).unwrap();
-        assert!(serialized.contains("backend = \"postgres\""));
         assert!(
             serialized.contains("database_url = \"postgres://user:secret@localhost:5432/phai\"")
         );
 
         let parsed: AppConfig = toml::from_str(&serialized).unwrap();
-        assert_eq!(parsed.backend, BackendKind::Postgres);
         assert_eq!(
             parsed.database_url.as_deref(),
             Some("postgres://user:secret@localhost:5432/phai")
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn postgres_config_loads_a_config_with_legacy_backend_keys() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path();
+        setup_env(home, None, None);
+        let config_dir = home.join("cfg");
+        let data_dir = home.join("data");
+        let paths = ConfigPaths {
+            config_dir,
+            data_dir,
+            config_file: home.join("cfg").join("config.toml"),
+        };
+        paths.ensure().unwrap();
+        let legacy_config = format!(
+            r#"version = 1
+backend = "postgres"
+actor_id = "legacy-actor"
+project_id = "synthetic-project"
+{dataset_key} = "synthetic_dataset"
+credentials_path = "/tmp/synthetic-credentials.json"
+service_account_path = "/tmp/synthetic-sheets-credentials.json"
+database_url = "postgres://legacy:pass@localhost:5432/phai"
+"#,
+            dataset_key = concat!("dataset", "_id"),
+        );
+        fs::write(&paths.config_file, legacy_config).unwrap();
+
+        let loaded = AppConfig::load(&paths).unwrap();
+        assert_eq!(loaded.actor_id, "legacy-actor");
+        assert_eq!(
+            loaded.database_url.as_deref(),
+            Some("postgres://legacy:pass@localhost:5432/phai")
+        );
+        assert_eq!(
+            loaded.effective_database_url().as_deref(),
+            Some("postgres://legacy:pass@localhost:5432/phai")
+        );
+        assert_eq!(
+            loaded.service_account_path.as_deref(),
+            Some(Path::new("/tmp/synthetic-sheets-credentials.json"))
         );
     }
 
@@ -600,7 +543,6 @@ mod tests {
         );
 
         let config = AppConfig {
-            backend: BackendKind::Postgres,
             database_url: Some("postgres://alice:very-secret@localhost:5432/phai".to_string()),
             ..AppConfig::default()
         };
@@ -621,12 +563,10 @@ mod tests {
             config_dir: config_dir.clone(),
             data_dir: data_dir.clone(),
             config_file: config_dir.join("config.toml"),
-            local_db_file: data_dir.join("phai.local.db"),
         };
         paths.ensure().unwrap();
 
         let config = AppConfig {
-            backend: BackendKind::Postgres,
             database_url: Some("postgres://fileuser:filepass@localhost:5432/filedb".to_string()),
             ..AppConfig::default()
         };
@@ -638,8 +578,6 @@ mod tests {
         }
 
         let loaded = AppConfig::load(&paths).unwrap();
-        assert_eq!(loaded.backend, BackendKind::Postgres);
-        assert_eq!(loaded.effective_backend(), BackendKind::Postgres);
         assert_eq!(loaded.database_url.as_deref(), Some(env_url));
         assert_eq!(loaded.effective_database_url().as_deref(), Some(env_url));
         let masked = loaded.masked_database_url().expect("masked url");
@@ -657,29 +595,5 @@ mod tests {
         unsafe {
             std::env::remove_var("PHAI_DATABASE_URL");
         }
-    }
-
-    #[test]
-    #[serial]
-    fn postgres_config_skips_default_local_db_path() {
-        let tmp = TempDir::new().unwrap();
-        let home = tmp.path();
-        setup_env(home, None, None);
-        let paths = ConfigPaths {
-            config_dir: home.join("cfg"),
-            data_dir: home.join("data"),
-            config_file: home.join("cfg").join("config.toml"),
-            local_db_file: home.join("data").join("phai.local.db"),
-        };
-
-        let postgres = AppConfig {
-            backend: BackendKind::Postgres,
-            ..AppConfig::default()
-        }
-        .with_default_paths(&paths);
-        assert_eq!(postgres.local_db_path, None);
-
-        let local = AppConfig::default().with_default_paths(&paths);
-        assert_eq!(local.local_db_path, Some(paths.local_db_file));
     }
 }

@@ -26,8 +26,8 @@
 //!    A custom `PHAI_CONFIG_DIR`/`FINANCE_OS_*` in effect at install time is
 //!    captured into the plist so the service serves the same store the user
 //!    installed from. The system daemon additionally captures `HOME` (a root
-//!    process inherits none of the user's environment) so the BigQuery
-//!    `service_account_path` and config resolve, and runs with
+//!    process inherits none of the user's environment) so the config and the
+//!    planning sheet's Google credential resolve, and runs with
 //!    `--no-auto-update`.
 //! 2. **Launcher app** `~/Applications/Phai.app`. On the production port (80)
 //!    this is the **native desktop app** — a chromeless Pake/Tauri WKWebView
@@ -142,7 +142,7 @@ fn captured_env() -> Vec<(String, String)> {
 
 /// Env for the root daemon: the captured config dirs plus `HOME`. A root
 /// process inherits none of the user's environment, so without `HOME` the
-/// BigQuery `service_account_path` and on-disk config would not resolve.
+/// on-disk config and planning sheet credential would not resolve.
 fn captured_system_env(home: &Path) -> Vec<(String, String)> {
     let mut env = vec![("HOME".to_string(), home.display().to_string())];
     env.extend(captured_env());
@@ -219,7 +219,7 @@ fn agent_plist(exe: &Path, port: u16, log: &Path, env: &[(String, String)]) -> S
 ///
 /// Identical shape to the user agent plus `--no-auto-update` (the root daemon
 /// must not rewrite its own binary) and a captured `HOME` so a root process
-/// resolves the user's config and BigQuery `service_account_path`.
+/// resolves the user's config and planning sheet credential.
 fn system_daemon_plist(exe: &Path, port: u16, log: &Path, env: &[(String, String)]) -> String {
     serve_plist(exe, port, log, env, &["--no-auto-update"])
 }

@@ -56,69 +56,6 @@ fn day_in_month_offset(months_back: u32) -> String {
         .to_string()
 }
 
-fn is_timestamp_key(key: &str) -> bool {
-    matches!(
-        key,
-        "created_at"
-            | "updated_at"
-            | "promoted_at"
-            | "realized_at"
-            | "enrichment_attempted_at"
-            | "event_timestamp"
-            | "generated_at"
-            | "applied_at"
-            | "fetched_at"
-    )
-}
-
-fn sanitize_string(value: &str) -> String {
-    for prefix in [
-        "scn-",
-        "chg-",
-        "scenario-",
-        "installment-",
-        "budget_",
-        "forecast_",
-        "snap-",
-        "cob-",
-    ] {
-        if value.starts_with(prefix) {
-            return format!("<{prefix}id>");
-        }
-    }
-    value.to_string()
-}
-
-fn sanitize_json(value: Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut out = serde_json::Map::new();
-            for (key, value) in map {
-                if is_timestamp_key(&key) || key == "idempotency_key" {
-                    continue;
-                }
-                let value = match value {
-                    Value::String(text) => Value::String(sanitize_string(&text)),
-                    other => sanitize_json(other),
-                };
-                out.insert(key, value);
-            }
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(items.into_iter().map(sanitize_json).collect()),
-        Value::String(text) => Value::String(sanitize_string(&text)),
-        other => other,
-    }
-}
-
-fn normalize_output(stdout: &str) -> String {
-    let trimmed = stdout.trim();
-    match serde_json::from_str::<Value>(trimmed) {
-        Ok(value) => serde_json::to_string(&sanitize_json(value)).expect("sanitized json"),
-        Err(_) => trimmed.to_string(),
-    }
-}
-
 fn run_ok(config_dir: &Path, data_dir: &Path, configure: impl FnOnce(&mut Command)) {
     let mut cmd = cargo_bin();
     configure(&mut cmd);
@@ -152,8 +89,43 @@ fn capture(
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
-    outputs.insert(label.to_string(), normalize_output(&stdout));
+    assert!(!stdout.trim().is_empty(), "{label} printed no output");
+    outputs.insert(label.to_string(), stdout.clone());
     stdout
+}
+
+fn output<'a>(outputs: &'a BTreeMap<String, String>, label: &str) -> &'a str {
+    outputs
+        .get(label)
+        .unwrap_or_else(|| panic!("missing output for {label}"))
+}
+
+fn assert_contains(outputs: &BTreeMap<String, String>, label: &str, needle: &str) {
+    let text = output(outputs, label);
+    assert!(
+        text.contains(needle),
+        "{label} should contain {needle:?}, got:\n{text}"
+    );
+}
+
+fn assert_contains_any(outputs: &BTreeMap<String, String>, label: &str, needles: &[&str]) {
+    let text = output(outputs, label);
+    assert!(
+        needles.iter().any(|needle| text.contains(needle)),
+        "{label} should contain one of {needles:?}, got:\n{text}"
+    );
+}
+
+fn decimal_token(amount: &str) -> String {
+    amount
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_string()
+}
+
+fn assert_amount(outputs: &BTreeMap<String, String>, label: &str, amount: &str) {
+    let token = decimal_token(amount);
+    assert_contains(outputs, label, &token);
 }
 
 fn seed_fixture_sync(root: &Path, config_dir: &Path, data_dir: &Path) {
@@ -205,7 +177,6 @@ fn seed_fixture_sync(root: &Path, config_dir: &Path, data_dir: &Path) {
 
 fn run_backend(
     root: &Path,
-    backend: &str,
     database_url: Option<&str>,
     month0: &str,
     month1: &str,
@@ -218,8 +189,6 @@ fn run_backend(
     run_ok(&config_dir, &data_dir, |cmd| {
         cmd.arg("auth")
             .arg("setup")
-            .arg("--backend")
-            .arg(backend)
             .arg("--actor-id")
             .arg("test-actor");
         if let Some(url) = database_url {
@@ -963,7 +932,7 @@ fn run_backend(
 }
 
 #[test]
-fn e2e_postgres_matches_sqlite_sequence() {
+fn e2e_postgres_sequence_prints_created_values() {
     let temp = TempDir::new().expect("tempdir");
     let cluster = PostgresCluster::start().expect("start throwaway Postgres cluster");
 
@@ -971,35 +940,68 @@ fn e2e_postgres_matches_sqlite_sequence() {
     let month1 = month_ref_from_today(1);
     let month2 = month_ref_from_today(2);
 
-    let sqlite_outputs = run_backend(
-        &temp.path().join("sqlite"),
-        "local",
-        None,
-        &month0,
-        &month1,
-        &month2,
-    );
-    let postgres_outputs = run_backend(
+    let outputs = run_backend(
         &temp.path().join("postgres"),
-        "postgres",
         Some(cluster.url()),
         &month0,
         &month1,
         &month2,
     );
 
-    assert_eq!(
-        sqlite_outputs.keys().collect::<Vec<_>>(),
-        postgres_outputs.keys().collect::<Vec<_>>(),
-        "both backends must run the same command sequence"
+    assert_contains(&outputs, "tx_list_context", "manual-checking-001");
+    assert_contains(&outputs, "tx_list_context", "Exame de rotina anual");
+    assert_contains(&outputs, "tx_find_manual", "Exame Laboratorio");
+    assert_amount(&outputs, "tx_find_manual", "-120.00");
+    assert_contains(
+        &outputs,
+        "tx_find_fixture_human",
+        "Compra mensal de mercado",
     );
-    for (label, sqlite) in &sqlite_outputs {
-        let postgres = postgres_outputs
-            .get(label)
-            .unwrap_or_else(|| panic!("missing postgres output for {label}"));
-        assert_eq!(
-            sqlite, postgres,
-            "postgres output differs from sqlite for {label}\n--- sqlite ---\n{sqlite}\n--- postgres ---\n{postgres}"
-        );
-    }
+
+    assert_contains(&outputs, "rule_list_active", "farmacia_rule");
+    assert_contains(&outputs, "rule_list_all", "farmacia_rule");
+    assert_contains(&outputs, "rule_list_all", "disabled_rule");
+    assert_contains(&outputs, "rule_inspect", "farmacia_rule");
+
+    assert_contains(&outputs, "budget_list", "alimentacao:mercado");
+    assert_contains(&outputs, "budget_list", "saude:exames");
+    assert_contains(&outputs, "budget_list", "transporte");
+    assert_contains(&outputs, "budget_list_month", "alimentacao:mercado");
+    assert_amount(&outputs, "budget_list_month", "650.00");
+
+    assert_contains_any(
+        &outputs,
+        "forecast_scenario",
+        &["hypothetical recurring expense", "500", "8000"],
+    );
+    assert_contains_any(
+        &outputs,
+        "report_monthly_spend",
+        &["2026-03", "Saude", "saude", "120"],
+    );
+    assert_contains_any(
+        &outputs,
+        "report_card_summary",
+        &["2026-03", "shared_credit", "Shared Credit Card", "87"],
+    );
+    assert_contains(&outputs, "report_budget_status", "alimentacao:mercado");
+
+    assert_contains(&outputs, "scenario_create", "plano de teste");
+    assert_contains(&outputs, "scenario_add", "viagem");
+    assert_amount(&outputs, "scenario_add", "-2000.00");
+    assert_contains(&outputs, "scenario_adjust", "plano_mes1");
+    assert_amount(&outputs, "scenario_adjust", "-100.00");
+    assert_contains(&outputs, "scenario_skip", "plano_mes2");
+    assert_contains(&outputs, "scenario_installment", "sofa novo");
+    assert_amount(&outputs, "scenario_installment", "-300.00");
+    assert_contains(&outputs, "scenario_show_before", "viagem");
+    assert_contains(&outputs, "scenario_show_before", "sofa novo");
+    assert_contains(&outputs, "scenario_show_after", "plano de teste");
+    assert_contains(&outputs, "scenario_list_all", "plano de teste");
+    assert_contains(&outputs, "scenario_create_second", "descartar teste");
+    assert_contains(&outputs, "scenario_add_second", "teste");
+    assert_amount(&outputs, "scenario_add_second", "-10.00");
+    assert_contains(&outputs, "scenario_list_archived", "plano de teste");
+    assert_contains(&outputs, "scenario_list_archived", "descartar teste");
+    assert_contains(&outputs, "scenario_list_deleted", "plano de teste");
 }

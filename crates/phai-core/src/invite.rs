@@ -1,6 +1,6 @@
 //! Self-contained, passphrase-encrypted activation invites (ADR-0034).
 //!
-//! An invite packs the BigQuery coordinates and a service-account key into a
+//! An invite packs a Postgres URL for the member role and the actor id into a
 //! single `PHAI1E-<base64url>` string. The payload is sealed with a passphrase
 //! the owner chooses and shares out of band: Argon2id derives a key, and
 //! XChaCha20-Poly1305 encrypts the JSON payload. The blob therefore *is* a
@@ -32,22 +32,20 @@ const KEY_LEN: usize = 32;
 /// token cannot turn activation into a memory-bomb. See [`KdfParams::validate_within_caps`].
 const MAX_COST_MULTIPLE: u32 = 2;
 
-/// The decrypted contents of an invite. `service_account` is the raw Google
-/// service-account JSON, kept as an opaque value so phai-core does not need to
-/// model Google's key schema.
+/// The decrypted contents of an invite. `database_url` points at the member
+/// role, whose grants allow reading and writing application data but not DDL
+/// or role management.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Invite {
     /// Envelope/payload schema version. Currently always `1`.
     pub v: u32,
-    pub project_id: String,
-    pub dataset_id: String,
+    /// Postgres connection URL for the member role.
+    pub database_url: String,
     /// Audit actor for the activated machine (e.g. `esposa`).
     pub actor_id: String,
     /// Capability hint for UX. `rw` lets the holder recategorize; the real
-    /// authorization is whatever the embedded service account is granted in GCP.
+    /// authorization is whatever the embedded Postgres role is granted.
     pub role: String,
-    /// Raw Google service-account JSON key.
-    pub service_account: serde_json::Value,
     /// Friendly label for the target device, surfaced during activation.
     pub label: String,
 }
@@ -55,20 +53,16 @@ pub struct Invite {
 impl Invite {
     /// Build an invite with `v` pinned to the current schema version.
     pub fn new(
-        project_id: impl Into<String>,
-        dataset_id: impl Into<String>,
+        database_url: impl Into<String>,
         actor_id: impl Into<String>,
         role: impl Into<String>,
-        service_account: serde_json::Value,
         label: impl Into<String>,
     ) -> Self {
         Self {
             v: 1,
-            project_id: project_id.into(),
-            dataset_id: dataset_id.into(),
+            database_url: database_url.into(),
             actor_id: actor_id.into(),
             role: role.into(),
-            service_account,
             label: label.into(),
         }
     }
@@ -214,15 +208,12 @@ fn take_u32(bytes: &[u8]) -> (u32, &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn sample() -> Invite {
         Invite::new(
-            "gcp-proj",
-            "phai",
+            "postgres://phai_member:fake-pass@db.example:5432/phai",
             "esposa",
             "rw",
-            json!({"type": "service_account", "private_key": "FAKE", "client_email": "x@y.iam"}),
             "MacBook Esposa",
         )
     }

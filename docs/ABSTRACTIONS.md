@@ -13,13 +13,11 @@ The full set of design principles is in [ARCHITECTURE.md §Design Principles](AR
 
 ## The Storage Trait — `FinanceStore`
 
-`FinanceStore` (in `crates/phai-core/src/storage/mod.rs`) is the only seam between domain logic and persistence. It is `async` and `Send + Sync`, with one implementation per backend:
+`FinanceStore` (in `crates/phai-core/src/storage/mod.rs`) is the only seam between domain logic and persistence. It is `async` and `Send + Sync`, with a single implementation:
 
 | Backend | Module | Use case |
 |---|---|---|
-| SQLite | `storage::local` | Local single-user, dev, E2E tests, zero setup |
-| BigQuery | `storage::bigquery` | Multi-device, production |
-| Postgres | `storage::postgres` | Target end state: household server primary over the tailnet, one-way push to Neon (ADR-0042) |
+| Postgres | `storage::postgres` | The only persistence: household server primary over the tailnet, one-way push to Neon ([ADR-0043](adr/0043-postgres-only-persistence.md), [Neon failover runbook](runbooks/neon-failover.md)) |
 
 ### Surface (grouped)
 
@@ -75,12 +73,12 @@ validate_table_name(table)     // standalone fn — allowlist gate for any dynam
 1. **No string-interpolated values in SQL.** Every parameter is bound. The only dynamic identifier permitted is a table name, and it must pass `validate_table_name` (allowlist check).
 2. **Reports return decimals.** Rows for `daily_pulse`, `card_summary`, etc. carry `Decimal`, not `f64`, not strings-meant-as-decimals.
 3. **Every write op emits an `AuditEvent`.** The store does not magically log writes — callers do. Reviewing a write path means checking it inserts an event.
-4. **Idempotent upserts.** `upsert_*` methods are safe to re-run on identical input. The SQL uses `ON CONFLICT` / `MERGE` semantics; never `INSERT` followed by application-level dedupe.
-5. **Migrations are append-only.** Numeric prefixes are monotonic. A migration that's been released is never edited — supersede with a new one.
+4. **Idempotent upserts.** `upsert_*` methods are safe to re-run on identical input. The SQL uses `ON CONFLICT` semantics; never `INSERT` followed by application-level dedupe.
+5. **Migrations are append-only.** Numeric prefixes are monotonic. A migration that's been released is never edited — supersede with a new one. They live only in `schema/postgres/`.
 
 ### Postgres backend and test harness
 
-`storage/postgres.rs` implements `FinanceStore` with `PostgresStore` on `tokio-postgres` plus a `deadpool-postgres` pool, matching `LocalStore` behavior. Its migration tree lives in `schema/postgres/` with the same numeric prefixes as `schema/sqlite/` (ADR-0042). `phai_core::test_support::postgres` (behind the `test-support` cargo feature) starts a throwaway local cluster with `initdb`/`pg_ctl`, locates the binaries through `PHAI_TEST_PG_BIN`, then `PATH`, then `pg_config --bindir`, and stops the cluster on drop or panic. Tests use only that cluster — never `.env.local`, Neon or the household server.
+`storage/postgres.rs` implements `FinanceStore` with `PostgresStore` on `tokio-postgres` plus a `deadpool-postgres` pool. It is the only persistence; its migration tree lives in `schema/postgres/` and is written for PostgreSQL 17 ([ADR-0043](adr/0043-postgres-only-persistence.md)). The primary runs on the household server, with a one-way push keeping an off-site copy on Neon ([runbook](runbooks/neon-failover.md)). `phai_core::test_support::postgres` (behind the `test-support` cargo feature) starts a throwaway local cluster with `initdb`/`pg_ctl`, locates the binaries through `PHAI_TEST_PG_BIN`, then `PATH`, then `pg_config --bindir`, and stops the cluster on drop or panic. Tests use only that cluster — never `.env.local`, Neon or the household server.
 
 ## Core Domain Types
 
@@ -139,10 +137,7 @@ Hard rules:
 
 - **API boundary in:** parse strings (`decimal_from_str`) — never parse JSON numbers as `f64` first.
 - **In Rust:** `Decimal` everywhere. Arithmetic uses operator overloads; no `as f64`.
-- **Storage:**
-  - SQLite — store as `TEXT` (decimal-as-string). `rusqlite` ↔ `Decimal` goes through `serde` / explicit conversion.
-  - BigQuery — store as `NUMERIC` (38-digit precision). Serialize as JSON string in REST payloads.
-  - Postgres — store as `NUMERIC` and map to `rust_decimal::Decimal` through `db-tokio-postgres`; never a float.
+- **Storage:** Postgres stores money as exact `NUMERIC` and maps it to `rust_decimal::Decimal` through `db-tokio-postgres`; never a float.
 - **API boundary out:** human format applies locale formatting at the very last step (`human_format.rs`).
 
 Why this matters: floating-point error in finance is observable to the user in seconds — totals don't reconcile, balances drift by cents, "round" amounts come back ugly. `Decimal` makes those bugs structurally impossible.
@@ -151,19 +146,19 @@ Why this matters: floating-point error in finance is observable to the user in s
 
 Reports do not read raw tables. They read **views** that encode the business meaning:
 
-| View | What it bakes in | Migration |
-|---|---|---|
-| `effective_transactions` | Internal-transfer exclusion, rule-based category, override precedence | `012_effective_transactions_view.sql` |
-| `display_labels` | User-facing label: `description ?? merchant_name ?? raw_description`, emoji prefix from display rules | `033_transaction_anatomy.sql` |
-| `reportable_transactions` | What appears in user-facing reports (post-exclusion, post-categorization) | `015_reportable_transactions_view.sql` (sqlite) / `014_…` (bigquery) |
+| View | What it bakes in |
+|---|---|
+| `effective_transactions` | Internal-transfer exclusion, rule-based category, override precedence |
+| `display_labels` | User-facing label: `description ?? merchant_name ?? raw_description`, emoji prefix from display rules |
+| `reportable_transactions` | What appears in user-facing reports (post-exclusion, post-categorization) |
 
 Adding a new report:
 
-1. Identify which view(s) it reads from. If none fit, add a new view migration in **all three** backends (`schema/sqlite/`, `schema/bigquery/`, `schema/postgres/`) with the same numeric prefix and semantics.
+1. Identify which view(s) it reads from. If none fit, add a new view migration only in `schema/postgres/`.
 2. Add a method to `FinanceStore` returning a `Vec<…Row>` shape.
-3. Implement in `local.rs`, `bigquery.rs` and `postgres.rs`.
+3. Implement it in `storage/postgres.rs`.
 4. Add a `human_format::…` formatter. The CLI dispatches `--raw` to JSON and `--csv` to CSV from the same serializable report payload.
-5. Add an E2E test in `crates/phai-cli/tests/` using SQLite.
+5. Add an E2E test in `crates/phai-cli/tests/` using the throwaway Postgres cluster.
 
 ## Rules Engine
 
@@ -188,7 +183,7 @@ Enrichment proposes; the `rules` table persists. The pipeline does not write cat
 
 ## Pluggy Client
 
-`pluggy.rs` is the only network-facing module besides BigQuery REST and the self-updater. Contract:
+`pluggy.rs` is the only network-facing module besides the planning sheet client and the self-updater. Contract:
 
 - HMAC client credentials, automatic token refresh.
 - Pagination is handled internally — callers see a single `Vec<Transaction>`.
@@ -205,13 +200,9 @@ A single bank transaction can be split into N categorized lines (groceries → f
 - `apply_transaction_split` (on `FinanceStore`) — writes the split rows + emits an audit event.
 - Views treat split children as the reportable rows when present; the parent is excluded.
 
-### Backend support (current state)
+### Backend support
 
-**Splits are BigQuery-only today.** The schema lives in `schema/bigquery/014_transaction_splits.sql` (4 tables: `transaction_splits`, `transaction_split_lines`, `receipt_items`, `split_review_policies`). The full implementation is in `storage/bigquery.rs`. The SQLite implementation in `storage/local.rs` returns `split_bigquery_only_error()` for every split-related method.
-
-This is the one place where the backend parity promised by [ADR-0002](adr/0002-financestore-trait-dual-backend.md) (and extended to Postgres by [ADR-0042](adr/0042-postgres-storage-backend.md)) is currently broken. It's documented in [tx-splits-cli-test-plan.md](tx-splits-cli-test-plan.md) and tracked as known parity debt — porting requires a SQLite split migration, `MERGE`→`UPSERT` translation in 5 trait methods, and (the sharpest edge) reproducing `item_prices` text search without BigQuery's analytics layer (likely via FTS5).
-
-Until ported, the CLI surfaces a clear unsupported-backend error on local for: `tx split preview/apply/show/clear`, `report split-candidates`, `report item-prices`. The Postgres backend added by [ADR-0042](adr/0042-postgres-storage-backend.md) matches `LocalStore` and does not port the BigQuery-only split and receipt methods in this layer.
+Splits, split review policies and receipt-item analytics live in `schema/postgres/` (`transaction_splits`, `transaction_split_lines`, `receipt_items`, `split_review_policies`) and are implemented by `PostgresStore` in `storage/postgres.rs`, covering `tx split preview/apply/show/clear`, `report split-candidates`, and `report item-prices`. They are tested on the throwaway Postgres cluster.
 
 ## Installments (parcelas)
 
@@ -242,7 +233,7 @@ idempotency keys (`scenario-{scenario_id}-{change_id}`, ADR-0022).
 - Linux: `~/.config/finance-os`
 - Overridable via `FINANCE_OS_CONFIG_DIR` / `FINANCE_OS_DATA_DIR`.
 
-`AppConfig` knows the backend kind (`local`, `bigquery`, or `postgres`), credentials path (for BigQuery), the actor id used in audit events, and `database_url: Option<String>` (for Postgres). `PHAI_DATABASE_URL` overrides `database_url`; `phai auth setup --backend postgres --database-url <url>` writes it. Any place that displays or logs the configured URL masks its password.
+`AppConfig` holds the actor id used in audit events and the required `database_url` for Postgres (or `PHAI_DATABASE_URL`, which overrides it); `phai auth setup --database-url <url>` writes it. A command run without a database URL says how to set it. Any place that displays or logs the configured URL masks its password. The planning sheet keeps its own Google credential, which is not a storage credential.
 
 ## Audit Event Conventions
 

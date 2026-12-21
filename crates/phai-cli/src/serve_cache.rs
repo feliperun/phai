@@ -1,14 +1,14 @@
 //! In-memory TTL cache for the `phai serve` read bridge.
 //!
-//! Every `GET /api/*` read re-queries the `FinanceStore` backend (BigQuery in
-//! production), where a single request costs 1–4 s. There is no server-side
-//! state between requests, so a browser reload pays the full cost again. This
+//! Every `GET /api/*` read re-queries the `FinanceStore` backend (Postgres in
+//! production). There is no server-side state between requests, so a browser
+//! reload pays the full query cost again. This
 //! cache holds the serialized JSON body for each read keyed by its full request
 //! target (path + query string) and serves repeats in sub-millisecond time.
 //!
 //! Freshness is bounded three ways:
-//! * a short TTL ([`CACHE_TTL`]) caps how long a stale entry can live, covering
-//!   the out-of-band cron that refreshes BigQuery a few times a day;
+//! * a short TTL ([`CACHE_TTL`]) caps how long a stale entry can live, so
+//!   out-of-band updates from other processes are picked up within the TTL;
 //! * a bounded [`MAX_ENTRIES`] capacity with LRU eviction stops the map from
 //!   growing without limit — cache keys embed same-origin-controllable query
 //!   strings, so an unbounded map is a memory-pressure vector;
@@ -22,9 +22,9 @@ use std::time::Duration;
 
 use moka::sync::Cache;
 
-/// How long a cached read body stays fresh. Tuned against the cron that updates
-/// BigQuery a few times a day: a few minutes of staleness is invisible to the
-/// user, and any relevant write invalidates the entry well before it expires.
+/// How long a cached read body stays fresh. A few minutes of staleness is
+/// invisible to the user, and any relevant write invalidates the entry well
+/// before it expires.
 pub const CACHE_TTL: Duration = Duration::from_secs(300);
 
 /// Upper bound on the number of cached read bodies. Keys embed the request

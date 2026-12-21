@@ -20,7 +20,7 @@ use phai_core::splits::{
     build_split_records, parse_split_payload, validate_split_payload, SplitPayload, SplitPreview,
 };
 use phai_core::storage::{open_store, FinanceStore, TransactionAnatomyPatch};
-use phai_core::{AppConfig, BackendKind, ConfigPaths};
+use phai_core::{AppConfig, ConfigPaths};
 use rust_decimal::Decimal;
 use self_cmd::SelfCommand;
 use serde::Serialize;
@@ -36,7 +36,6 @@ mod category_cmd;
 mod enrich;
 mod forecast_cmd;
 mod human_format;
-mod import_cmd;
 mod installment_anatomy;
 mod mcp;
 mod planning_sheet_apply;
@@ -222,30 +221,24 @@ enum AuthCommand {
 
 #[derive(Subcommand)]
 enum InviteCommand {
-    /// Seal a BigQuery service account + coordinates into an encrypted invite.
+    /// Seal a Postgres URL for the member role into an encrypted invite.
     Create(InviteCreateArgs),
 }
 
 #[derive(Args)]
 struct InviteCreateArgs {
-    /// Dedicated service-account JSON to embed (Data Editor + Job User only).
+    /// Postgres connection URL for the member role.
     #[arg(long)]
-    service_account_path: PathBuf,
+    database_url: String,
     /// Audit actor for the target device.
     #[arg(long)]
     actor_id: String,
     /// Friendly label for the target device, shown during activation.
     #[arg(long)]
     label: String,
-    /// Capability hint surfaced in the UI. The real grant is the SA's GCP role.
+    /// Capability hint surfaced in the UI. The real grant is the member role.
     #[arg(long, default_value = "rw")]
     role: String,
-    /// GCP project id. Defaults to the owner's configured project.
-    #[arg(long)]
-    project_id: Option<String>,
-    /// BigQuery dataset id. Defaults to the owner's configured dataset.
-    #[arg(long)]
-    dataset_id: Option<String>,
     /// Read the passphrase from the first line of stdin instead of prompting
     /// (for scripting). Otherwise phai prompts twice with hidden input.
     #[arg(long)]
@@ -254,18 +247,11 @@ struct InviteCreateArgs {
 
 #[derive(Args)]
 struct AuthSetupArgs {
-    #[arg(long, value_enum)]
-    backend: BackendArg,
     #[arg(long)]
     actor_id: String,
-    #[arg(long)]
-    project_id: Option<String>,
-    #[arg(long)]
-    dataset_id: Option<String>,
+    /// Optional Google service account JSON for the planning sheet.
     #[arg(long)]
     service_account_path: Option<PathBuf>,
-    #[arg(long)]
-    local_db_path: Option<PathBuf>,
     /// Postgres connection URL (password is masked in all output).
     #[arg(long)]
     database_url: Option<String>,
@@ -276,7 +262,6 @@ struct AuthSetupArgs {
 #[derive(Subcommand)]
 enum AdminCommand {
     Migrate,
-    ImportBigquery(import_cmd::ImportBigqueryArgs),
     ImportLegacy(ImportLegacyArgs),
     Reclassify(ReclassifyArgs),
     /// Name past transactions without a description from the label
@@ -439,11 +424,11 @@ enum ReportCommand {
     )]
     SplitCandidates(SplitCandidatesArgs),
     #[command(
-        about = "historical prices for a specific item across receipts (BigQuery only)",
-        long_about = "Searches receipt line-item data (BigQuery backend only) for a specific \
-                      product name and returns the price history across all matching purchases. \
-                      Useful for tracking price inflation on frequently bought items. \
-                      Pass --raw for JSON output instead of a formatted table."
+        about = "historical prices for a specific item across receipts",
+        long_about = "Searches receipt line-item data for a specific product name and returns \
+                      the price history across all matching purchases. Useful for tracking \
+                      price inflation on frequently bought items. Pass --raw for JSON output \
+                      instead of a formatted table."
     )]
     ItemPrices(ItemPricesArgs),
     #[command(
@@ -2205,23 +2190,6 @@ impl CardsArgs {
     }
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum BackendArg {
-    Local,
-    Bigquery,
-    Postgres,
-}
-
-impl From<BackendArg> for BackendKind {
-    fn from(value: BackendArg) -> Self {
-        match value {
-            BackendArg::Local => BackendKind::Local,
-            BackendArg::Bigquery => BackendKind::Bigquery,
-            BackendArg::Postgres => BackendKind::Postgres,
-        }
-    }
-}
-
 fn brl(value: Decimal) -> String {
     let sign = if value.is_sign_negative() { "-" } else { "+" };
     let rounded = format!("{:.2}", value.abs().round_dp(2)).replace('.', ",");
@@ -3071,13 +3039,6 @@ pub(crate) async fn load_config() -> Result<(ConfigPaths, AppConfig)> {
     Ok((paths, config))
 }
 
-fn ensure_bigquery_split_backend(config: &AppConfig) -> Result<()> {
-    if !matches!(config.effective_backend(), BackendKind::Bigquery) {
-        bail!("transaction split/detailing is supported only on the BigQuery backend");
-    }
-    Ok(())
-}
-
 async fn load_split_payload_preview(
     store: &dyn FinanceStore,
     transaction_id: &str,
@@ -3372,56 +3333,17 @@ async fn auth_setup(args: AuthSetupArgs) -> Result<()> {
     // Load from disk only so a runtime `PHAI_DATABASE_URL` is not persisted
     // into config.toml unless the user passed `--database-url` explicitly.
     let mut config = AppConfig::load_from_disk(&paths)?;
-    config.backend = args.backend.into();
     config.actor_id = args.actor_id;
-    config.project_id = args.project_id;
-    config.dataset_id = args.dataset_id;
     config.service_account_path = args.service_account_path;
-    config.local_db_path = match (&config.backend, &args.local_db_path) {
-        // Explicit flag always wins.
-        (_, Some(p)) => Some(p.clone()),
-        // Switching to BigQuery: clear any residual local_db_path so it
-        // doesn't diverge silently from the remote store.
-        (phai_core::config::BackendKind::Bigquery, None) => {
-            if config.local_db_path.is_some() {
-                eprintln!("aviso: local_db_path removido — não necessário com backend bigquery");
-            }
-            None
-        }
-        // Switching to Postgres: the same applies to the SQLite file.
-        (phai_core::config::BackendKind::Postgres, None) => {
-            if config.local_db_path.is_some() {
-                eprintln!("aviso: local_db_path removido — não necessário com backend postgres");
-            }
-            None
-        }
-        // Local backend: keep whatever was set (or None for a fresh install).
-        (phai_core::config::BackendKind::Local, None) => config.local_db_path.clone(),
-    };
-    config.database_url = match (&config.backend, args.database_url) {
-        // Explicit flag always wins.
-        (_, Some(url)) => Some(url),
-        // Postgres: keep whatever URL was already configured.
-        (phai_core::config::BackendKind::Postgres, None) => config.database_url.clone(),
-        // Other backends do not use a database URL; drop any stale value.
-        (
-            phai_core::config::BackendKind::Local | phai_core::config::BackendKind::Bigquery,
-            None,
-        ) => None,
-    };
+    config.database_url = args.database_url.or(config.database_url.clone());
     config.pluggy_start_date = args.pluggy_start_date.or(config.pluggy_start_date.clone());
+    config.require_database_url()?;
     config.save(&paths)?;
 
     println!("Configuração salva em {}", paths.config_file.display());
-    println!("backend: {:?}", config.backend);
     println!("actor_id: {}", config.actor_id);
-    if let Some(db_path) = &config.local_db_path {
-        println!("local_db: {}", db_path.display());
-    }
-    if matches!(config.backend, BackendKind::Postgres) {
-        if let Some(url) = config.masked_database_url() {
-            println!("database_url: {url}");
-        }
+    if let Some(url) = config.masked_database_url() {
+        println!("database_url: {url}");
     }
     Ok(())
 }
@@ -3435,7 +3357,6 @@ async fn run_invite(command: InviteCommand) -> Result<()> {
 async fn run_admin(command: AdminCommand) -> Result<()> {
     match command {
         AdminCommand::Migrate => admin_migrate().await,
-        AdminCommand::ImportBigquery(args) => import_cmd::run(args).await,
         AdminCommand::ImportLegacy(args) => admin_import_legacy(args).await,
         AdminCommand::Reclassify(args) => admin_reclassify(args).await,
         AdminCommand::Relabel(args) => relabel_cmd::run(args).await,
@@ -3449,50 +3370,32 @@ async fn run_sync(command: SyncCommand) -> Result<()> {
 }
 
 async fn invite_create(args: InviteCreateArgs) -> Result<()> {
-    let paths = ConfigPaths::discover()?;
-    let owner_config = AppConfig::load(&paths).ok();
-
-    let project_id = args
-        .project_id
-        .or_else(|| owner_config.as_ref().and_then(|c| c.project_id.clone()))
-        .context("--project-id não informado e nenhum project configurado")?;
-    let dataset_id = args
-        .dataset_id
-        .or_else(|| owner_config.as_ref().and_then(|c| c.dataset_id.clone()))
-        .context("--dataset-id não informado e nenhum dataset configurado")?;
-
-    let raw = fs::read_to_string(&args.service_account_path).with_context(|| {
-        format!(
-            "Falha ao ler service account em {}",
-            args.service_account_path.display()
-        )
-    })?;
-    let service_account: Value =
-        serde_json::from_str(&raw).context("service account não é um JSON válido")?;
-    if service_account.get("private_key").is_none() || service_account.get("client_email").is_none()
-    {
-        bail!("JSON não parece uma chave de service account (faltam private_key/client_email)");
+    if args.database_url.trim().is_empty() {
+        bail!("--database-url não pode ser vazio");
     }
-
     let passphrase = read_invite_passphrase(args.passphrase_stdin)?;
-    let invite = phai_core::Invite::new(
-        project_id,
-        dataset_id,
-        args.actor_id,
-        args.role,
-        service_account,
-        args.label,
-    );
+    let invite = phai_core::Invite::new(args.database_url, args.actor_id, args.role, args.label);
     let token = phai_core::seal_invite(&invite, &passphrase)?;
+    let (stdout, stderr) = invite_create_output(&invite, &token);
 
     // Token to stdout so it can be piped/saved; guidance to stderr.
-    println!("{token}");
-    eprintln!();
-    eprintln!("Convite cifrado gerado. Envie a chave acima e a senha por canais separados.");
-    eprintln!(
-        "Quem tiver a chave + a senha tem acesso de escrita ao dataset — trate como segredo."
-    );
+    print!("{stdout}");
+    eprint!("{stderr}");
     Ok(())
+}
+
+/// Render `invite create` output, masking the database password everywhere.
+fn invite_create_output(invite: &phai_core::Invite, token: &str) -> (String, String) {
+    let masked_url = phai_core::config::mask_database_url(&invite.database_url);
+    let stdout = format!("{token}\n");
+    let stderr = format!(
+        "\nConvite cifrado gerado para {} ({}).\n\
+         database_url: {masked_url}\n\
+         Envie a chave acima e a senha por canais separados.\n\
+         Quem tiver a chave + a senha tem acesso de escrita ao banco — trate como segredo.\n",
+        invite.actor_id, invite.label
+    );
+    (stdout, stderr)
 }
 
 /// Collect the invite passphrase, either from the first line of stdin (for
@@ -3939,7 +3842,7 @@ async fn sync_pluggy_command(args: SyncPluggyArgs) -> Result<()> {
         .await;
         let summary = SyncSummaryOutput {
             actor_id: config.actor_id.clone(),
-            backend: format!("{:?}", config.effective_backend()).to_lowercase(),
+            backend: "postgres".to_string(),
             generated_at: Utc::now().to_rfc3339(),
             summary_status: pending_summary.summary_status,
             warnings: pending_summary.warnings,
@@ -3971,7 +3874,7 @@ async fn sync_pluggy_command(args: SyncPluggyArgs) -> Result<()> {
     println!("- transactions: {}", transactions.len());
     println!("- categories: {}", categories.len());
     println!("- actor: {}", config.actor_id);
-    println!("- backend: {:?}", config.effective_backend());
+    println!("- backend: postgres");
 
     // Name new installments from their already-named siblings before the
     // LLM enrichment below gets a chance to guess. Non-fatal, like enrichment.
@@ -6946,7 +6849,6 @@ async fn report_split_candidates(
     format: ReportOutputFormat,
 ) -> Result<()> {
     let (_, config) = load_config().await?;
-    ensure_bigquery_split_backend(&config)?;
     let store = open_store(&config).await?;
     run_migrations(store.as_ref(), &config).await?;
     let since = Utc::now()
@@ -6979,7 +6881,6 @@ async fn report_split_candidates(
 
 async fn report_item_prices(args: ItemPricesArgs, format: ReportOutputFormat) -> Result<()> {
     let (_, config) = load_config().await?;
-    ensure_bigquery_split_backend(&config)?;
     let store = open_store(&config).await?;
     run_migrations(store.as_ref(), &config).await?;
     let since = args
@@ -7120,7 +7021,7 @@ async fn report_data_health(args: DataHealthArgs, format: ReportOutputFormat) ->
 
     let output = DataHealthOutput {
         actor_id: config.actor_id.clone(),
-        backend: format!("{:?}", config.effective_backend()).to_lowercase(),
+        backend: "postgres".to_string(),
         generated_at: Utc::now().to_rfc3339(),
         window_start: window_start.format("%Y-%m-%d").to_string(),
         window_days: args.days,
@@ -8715,7 +8616,6 @@ async fn tx_set_context_by_desc(args: SetContextByDescArgs) -> Result<()> {
 
 async fn tx_split_preview(args: TxSplitPreviewArgs) -> Result<()> {
     let (_, config) = load_config().await?;
-    ensure_bigquery_split_backend(&config)?;
     let store = open_store(&config).await?;
     run_migrations(store.as_ref(), &config).await?;
     let (parent, _payload, preview) =
@@ -8752,7 +8652,6 @@ async fn tx_split_preview(args: TxSplitPreviewArgs) -> Result<()> {
 
 async fn tx_split_apply(args: TxSplitApplyArgs) -> Result<()> {
     let (_, config) = load_config().await?;
-    ensure_bigquery_split_backend(&config)?;
     let store = open_store(&config).await?;
     run_migrations(store.as_ref(), &config).await?;
     let (_parent, payload, preview) =
@@ -8796,7 +8695,6 @@ async fn tx_split_apply(args: TxSplitApplyArgs) -> Result<()> {
 
 async fn tx_split_show(args: TxSplitShowArgs) -> Result<()> {
     let (_, config) = load_config().await?;
-    ensure_bigquery_split_backend(&config)?;
     let store = open_store(&config).await?;
     run_migrations(store.as_ref(), &config).await?;
     let detail = store
@@ -8858,7 +8756,6 @@ async fn tx_split_show(args: TxSplitShowArgs) -> Result<()> {
 
 async fn tx_split_clear(args: TxSplitClearArgs) -> Result<()> {
     let (_, config) = load_config().await?;
-    ensure_bigquery_split_backend(&config)?;
     let store = open_store(&config).await?;
     run_migrations(store.as_ref(), &config).await?;
     let parent = store
@@ -10158,9 +10055,9 @@ impl NaiveDateSat for NaiveDate {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_human_review, effective_review_human_limit, merge_transactions, parse_closing_day,
-        report_output_format, resolve_sync_from, write_csv_from_value, Cli, Commands,
-        HumanReviewPatch, MergeTransactionsArgs, ReportCommand, ReportOutputFormat,
+        apply_human_review, effective_review_human_limit, invite_create_output, merge_transactions,
+        parse_closing_day, report_output_format, resolve_sync_from, write_csv_from_value, Cli,
+        Commands, HumanReviewPatch, MergeTransactionsArgs, ReportCommand, ReportOutputFormat,
     };
     use chrono::NaiveDate;
     use clap::Parser;
@@ -10295,21 +10192,42 @@ mod tests {
         }
     }
 
+    /// Build a fresh migrated PostgresStore on a throwaway cluster.
+    async fn postgres_store() -> (
+        phai_core::test_support::postgres::PostgresCluster,
+        phai_core::AppConfig,
+        phai_core::storage::postgres::PostgresStore,
+    ) {
+        let cluster = phai_core::test_support::postgres::PostgresCluster::start().unwrap();
+        let config = phai_core::AppConfig {
+            database_url: Some(cluster.url().to_string()),
+            actor_id: "test-actor".to_string(),
+            ..Default::default()
+        };
+        let store = phai_core::storage::postgres::PostgresStore::new(cluster.url()).unwrap();
+        phai_core::migrations::run_migrations(&store, &config)
+            .await
+            .unwrap();
+        (cluster, config, store)
+    }
+
+    #[test]
+    fn invite_postgres_create_output_never_contains_password() {
+        let url = "postgres://phai_member:s3cret-pass@db.example:5432/phai?sslmode=require";
+        let invite = phai_core::Invite::new(url, "esposa", "rw", "MacBook Esposa");
+        let token = phai_core::seal_invite(&invite, "invite-pass").unwrap();
+        let (stdout, stderr) = invite_create_output(&invite, &token);
+
+        assert!(!stdout.contains("s3cret-pass"));
+        assert!(!stderr.contains("s3cret-pass"));
+        assert!(stderr.contains("postgres://phai_member:***@db.example:5432/phai?sslmode=require"));
+    }
+
     // ── Review save flow tests (headless) ─────────────────────────
 
     #[tokio::test]
     async fn local_sqlite_save_upserts_and_updates_row() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("test.db");
-        let config = phai_core::AppConfig {
-            local_db_path: Some(db_path.clone()),
-            ..Default::default()
-        };
-
-        let store = phai_core::storage::local::LocalStore::new(config.clone()).unwrap();
-        phai_core::migrations::run_migrations(&store, &config)
-            .await
-            .unwrap();
+        let (_cluster, _config, store) = postgres_store().await;
 
         let tx = sample_review_row("alimentacao:mercado");
         store
@@ -10349,16 +10267,7 @@ mod tests {
     /// `/api/events` flush lands here via `apply_human_review`.
     #[tokio::test]
     async fn human_review_persists_description_merchant_purpose() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("test.db");
-        let config = phai_core::AppConfig {
-            local_db_path: Some(db_path.clone()),
-            ..Default::default()
-        };
-        let store = phai_core::storage::local::LocalStore::new(config.clone()).unwrap();
-        phai_core::migrations::run_migrations(&store, &config)
-            .await
-            .unwrap();
+        let (_cluster, config, store) = postgres_store().await;
 
         let tx = sample_review_row("alimentacao:mercado");
         store
@@ -10395,17 +10304,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_transactions_keeps_pluggy_amount_and_copies_manual_fields() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("test.db");
-        let config = phai_core::AppConfig {
-            local_db_path: Some(db_path.clone()),
-            actor_id: "test-actor".to_string(),
-            ..Default::default()
-        };
-        let store = phai_core::storage::local::LocalStore::new(config.clone()).unwrap();
-        phai_core::migrations::run_migrations(&store, &config)
-            .await
-            .unwrap();
+        let (_cluster, config, store) = postgres_store().await;
 
         let mut manual = sample_review_row("eletronicos:reparo");
         manual.transaction_id = "manual_watch_fix".to_string();
@@ -10484,16 +10383,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_transactions_rejects_amount_diff_above_tolerance() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("test.db");
-        let config = phai_core::AppConfig {
-            local_db_path: Some(db_path.clone()),
-            ..Default::default()
-        };
-        let store = phai_core::storage::local::LocalStore::new(config.clone()).unwrap();
-        phai_core::migrations::run_migrations(&store, &config)
-            .await
-            .unwrap();
+        let (_cluster, config, store) = postgres_store().await;
 
         let mut manual = sample_review_row("eletronicos:reparo");
         manual.transaction_id = "manual-watch".to_string();
@@ -10535,34 +10425,15 @@ mod tests {
             .is_some());
     }
 
-    // ── E2E: Consistency between Local (SQLite) and Remote (BigQuery) ──
-    // Simulates the full TUI save pipeline with two SQLite DBs playing the
-    // roles of local cache and remote BigQuery.
+    // ── E2E: Consistency between local and remote stores ──
+    // Simulates the full TUI save pipeline with two independent Postgres
+    // clusters playing the roles of local cache and remote store.
 
     #[tokio::test]
     async fn e2e_local_save_replicates_to_remote() {
-        // Setup: two independent SQLite DBs
-        let tmp = tempfile::tempdir().unwrap();
-        let local_path = tmp.path().join("local.db");
-        let remote_path = tmp.path().join("remote.db");
-
-        let local_cfg = phai_core::AppConfig {
-            local_db_path: Some(local_path.clone()),
-            ..Default::default()
-        };
-        let local = phai_core::storage::local::LocalStore::new(local_cfg.clone()).unwrap();
-        phai_core::migrations::run_migrations(&local, &local_cfg)
-            .await
-            .unwrap();
-
-        let remote_cfg = phai_core::AppConfig {
-            local_db_path: Some(remote_path.clone()),
-            ..Default::default()
-        };
-        let remote = phai_core::storage::local::LocalStore::new(remote_cfg.clone()).unwrap();
-        phai_core::migrations::run_migrations(&remote, &remote_cfg)
-            .await
-            .unwrap();
+        // Setup: two independent Postgres clusters
+        let (_local_cluster, local_cfg, local) = postgres_store().await;
+        let (_remote_cluster, remote_cfg, remote) = postgres_store().await;
 
         // Seed both with the same initial transaction
         let tx = sample_review_row("outros:geral");
@@ -10631,24 +10502,8 @@ mod tests {
 
     #[tokio::test]
     async fn e2e_bulk_save_consistency() {
-        let tmp = tempfile::tempdir().unwrap();
-        let local_path = tmp.path().join("local.db");
-        let remote_path = tmp.path().join("remote.db");
-
-        let mut cfg = phai_core::AppConfig {
-            local_db_path: Some(local_path.clone()),
-            ..Default::default()
-        };
-        let local = phai_core::storage::local::LocalStore::new(cfg.clone()).unwrap();
-        phai_core::migrations::run_migrations(&local, &cfg)
-            .await
-            .unwrap();
-
-        cfg.local_db_path = Some(remote_path.clone());
-        let remote = phai_core::storage::local::LocalStore::new(cfg.clone()).unwrap();
-        phai_core::migrations::run_migrations(&remote, &cfg)
-            .await
-            .unwrap();
+        let (_local_cluster, cfg, local) = postgres_store().await;
+        let (_remote_cluster, remote_cfg, remote) = postgres_store().await;
 
         // Create 5 transactions with the same raw_description (bulk scenario)
         let mut txs = Vec::new();
@@ -10677,7 +10532,7 @@ mod tests {
 
         // Replicate to remote
         for tx in &txs {
-            apply_human_review(&remote, &cfg, &tx.transaction_id, patch.clone())
+            apply_human_review(&remote, &remote_cfg, &tx.transaction_id, patch.clone())
                 .await
                 .unwrap();
         }

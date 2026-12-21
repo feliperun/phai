@@ -5,7 +5,6 @@ pub mod config;
 pub mod enrichment;
 pub mod google_sheets;
 pub mod idempotency;
-pub mod import;
 pub mod installments;
 pub mod invite;
 pub mod legacy;
@@ -21,7 +20,7 @@ pub mod storage;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
-pub use config::{AppConfig, BackendKind, ConfigPaths};
+pub use config::{AppConfig, ConfigPaths};
 pub use installments::{
     group_into_chains, installment_anatomy_fills, parse_installment_description,
     InstallmentAnatomyFill, InstallmentChain, InstallmentMarker,

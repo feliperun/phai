@@ -1,6 +1,6 @@
 # Architecture
 
-phai is a single-binary Rust CLI that turns a bank feed into a queryable, scriptable, reportable finance database. It connects to [Pluggy](https://pluggy.ai), normalizes everything into a relational store (SQLite local, BigQuery production, or Postgres — the target backend), and produces human-friendly reports (default) or structured JSON (`--raw`, consumed by AI agents and dashboards).
+phai is a single-binary Rust CLI that turns a bank feed into a queryable, scriptable, reportable finance database. It connects to [Pluggy](https://pluggy.ai), normalizes everything into its Postgres database — the single persistence — and produces human-friendly reports (default) or structured JSON (`--raw`, consumed by AI agents and dashboards). The primary lives on the household server's PostgreSQL 17 cluster, with a one-way push to Neon for the off-site copy ([ADR-0043](adr/0043-postgres-only-persistence.md), [Neon failover runbook](runbooks/neon-failover.md)).
 
 > See also: [ABSTRACTIONS.md](ABSTRACTIONS.md) for domain models · [VISION.md](VISION.md) for product direction · [adr/](adr/README.md) for individual decisions.
 
@@ -12,7 +12,7 @@ Every report, every agent answer, every UI surface derives from the storage laye
 
 ### 2. Single binary, zero ceremony
 
-The CLI is one statically-linked binary distributed via `install.sh` and `cargo install`. Migrations are embedded at compile time. The binary self-updates atomically. There is no external runtime — no Redis, no dashboard server. SQLite ships in the binary; BigQuery is reached over HTTPS; Postgres (the target backend, ADR-0042) is an external database reached over the network.
+The CLI is one statically-linked binary distributed via `install.sh` and `cargo install`. Migrations are embedded at compile time. The binary self-updates atomically. There is no external runtime — no Redis, no dashboard server. Postgres is the single persistence: the primary database runs on the household server's PostgreSQL 17 cluster, reached over the network, and a one-way push keeps an off-site copy on Neon ([ADR-0043](adr/0043-postgres-only-persistence.md), [runbook](runbooks/neon-failover.md)).
 
 This shapes everything else. New features that would require a long-running process, a sidecar, or a build step on the user's machine are rejected by default.
 
@@ -20,15 +20,15 @@ The exception is the installed `phai serve` production daemon: one official proc
 
 ### 3. Decimal precision, always
 
-All monetary amounts use `rust_decimal::Decimal` end-to-end: parsing, arithmetic, storage, serialization. No `f64`. No `f32`. No floating-point lies on amounts. SQLite stores decimals as strings; BigQuery and Postgres use `NUMERIC` (Postgres maps it to `Decimal`).
+All monetary amounts use `rust_decimal::Decimal` end-to-end: parsing, arithmetic, storage, serialization. No `f64`. No `f32`. No floating-point lies on amounts. Postgres stores money as exact `NUMERIC` and maps it to `Decimal`.
 
 ### 4. Every write is an event
 
 Every mutation emits an `AuditEvent` into an append-only table. The dataset is a replayable log: you can rebuild derived state from raw events. This is what makes corrections safe — you don't lose the previous answer, you record a new one.
 
-### 5. Backends behind one trait
+### 5. One persistence behind one trait
 
-`FinanceStore` (in `crates/phai-core/src/storage/mod.rs`) abstracts the SQLite, BigQuery and Postgres backends. The CLI never branches on backend type. Migrations exist in parallel in `schema/sqlite/`, `schema/bigquery/` and `schema/postgres/`, sharing numeric prefixes and semantics. When the semantics can't match, the feature doesn't ship. Postgres is the target end state ([ADR-0042](adr/0042-postgres-storage-backend.md)); during the transition every new migration lands in all three trees.
+`FinanceStore` (in `crates/phai-core/src/storage/mod.rs`) is the seam between domain code and persistence, implemented only by `PostgresStore`. The CLI never branches on backend type. There is one migration tree, `schema/postgres/`, written for PostgreSQL 17 and embedded in the binary. The primary database lives on the household server, and a one-way push keeps an off-site copy on Neon; see [ADR-0043](adr/0043-postgres-only-persistence.md) and the [Neon failover runbook](runbooks/neon-failover.md).
 
 ### 6. Privacy is a code rule, not a code review check
 
@@ -51,25 +51,22 @@ flowchart LR
     User["👤 User / Agent"]
     CLI["phai\n(binary, embedded migrations)"]
     Core["phai-core\n(domain, storage trait,\nPluggy client, rules,\nsplits, enrichment)"]
-    SQLite[("SQLite\nlocal backend")]
-    BQ[("BigQuery\nproduction backend")]
-    PG[("Postgres\ntarget backend")]
+    PG[("Postgres\nsingle persistence — primary on the household server")]
+    Neon[("Neon\none-way off-site copy")]
     Pluggy["🏦 Pluggy API\n(open finance aggregator)"]
     Releases["📦 GitHub Releases\n(self-update target)"]
     Sheet["📄 Planning sheet\n(Google Sheets, owned by the user)"]
 
     User -->|"shell + pipes"| CLI
     CLI -->|"FinanceStore trait"| Core
-    Core -->|"SQL"| SQLite
-    Core -->|"REST + service-account JWT"| BQ
     Core -->|"SQL + deadpool pool (rustls TLS)"| PG
+    PG -.->|"phai-neon-push\n(full dump, one transaction)"| Neon
     Core -->|"REST + HMAC"| Pluggy
     CLI -.->|"24h check, SHA-256 verify, atomic rename"| Releases
     Core <-->|"Sheets API + service-account JWT\n(month tabs ⇄ forecasts, ADR-0041)"| Sheet
 
-    style SQLite fill:#d4edda,stroke:#28a745,color:#000
-    style BQ fill:#cce5ff,stroke:#004085,color:#000
     style PG fill:#e9d8fd,stroke:#6b46c1,color:#000
+    style Neon fill:#d1ecf1,stroke:#17a2b8,color:#000
     style Pluggy fill:#fff3cd,stroke:#ffc107,color:#000
 ```
 
@@ -79,19 +76,17 @@ flowchart LR
 |-------|-----------|-------|
 | Language | Rust (edition 2021, MSRV 1.90) | Workspace with two crates |
 | CLI framework | `clap` 4.5 (derive) | Subcommand tree generated from structs |
-| Local storage | `rusqlite` 0.33 (bundled) | SQLite ships statically in the binary |
-| Cloud storage | BigQuery via REST + `yup-oauth2` service-account JWT | No SDK; manual REST keeps the dep graph thin |
-| Postgres storage | `tokio-postgres` + `deadpool-postgres`, `tokio-postgres-rustls` | Target backend (`storage/postgres.rs`); rustls + `webpki-roots` for `sslmode=require` |
+| Persistence | Postgres 17 via `tokio-postgres` + `deadpool-postgres`, `tokio-postgres-rustls` | Single backend (`storage/postgres.rs`); primary on the household server, one-way push to Neon (`docs/runbooks/neon-failover.md`); rustls + `webpki-roots` for `sslmode=require` |
 | Postgres test harness | `phai_core::test_support::postgres` (feature `test-support`) | Throwaway `initdb`/`pg_ctl` cluster; binaries via `PHAI_TEST_PG_BIN`, `PATH`, `pg_config --bindir` |
 | Money | `rust_decimal` 1.36 with `serde` | End-to-end; never `f64` |
-| HTTP | `reqwest` (rustls) | Used by Pluggy client and BigQuery |
+| HTTP | `reqwest` (rustls) | Used by Pluggy client and the planning sheet |
 | Async | `tokio` (rt-multi-thread) | Storage trait is `async fn` |
 | Errors | `anyhow` with `.context()` | `thiserror` only at domain boundaries if needed |
 | Time | `chrono` (with `serde`) | UTC inside, local format at the edge |
-| Migrations | `include_str!` SQL files | Registered in `phai-core::migrations` |
+| Migrations | `include_str!` SQL files | Registered in `phai-core::migrations`; only `schema/postgres/` |
 | AI enrichment | `rig-core` | LLM-assisted classification suggestions |
 | Search / dedupe | `nucleo` (fuzzy), `deunicode` | Description matching |
-| CLI tests | `assert_cmd`, `predicates`, `tempfile`, `serial_test` | E2E run against a real SQLite DB in a tempdir |
+| CLI tests | `assert_cmd`, `predicates`, `tempfile`, `serial_test` | E2E run against the throwaway Postgres cluster |
 | Release | `release-please` + GitHub Actions | Conventional Commits drive versions and CHANGELOG |
 
 ## Workspace Layout
@@ -106,9 +101,7 @@ phai/
 │   │       ├── config.rs         # AppConfig + ConfigPaths
 │   │       ├── storage/
 │   │       │   ├── mod.rs        # FinanceStore trait + open_store()
-│   │       │   ├── local.rs      # SQLite impl
-│   │       │   ├── bigquery.rs   # BigQuery impl
-│   │       │   └── postgres.rs   # Postgres impl (target backend, ADR-0042)
+│   │       │   └── postgres.rs   # Postgres impl — the single persistence
 │   │       ├── test_support/     # test-support feature: throwaway Postgres cluster
 │   │       ├── migrations.rs     # Embedded migration registry
 │   │       ├── pluggy.rs         # Pluggy REST client
@@ -128,9 +121,7 @@ phai/
 │           ├── self_cmd.rs       # `self check` / `self update`
 │           └── review.rs         # `review` HTML report
 ├── schema/
-│   ├── sqlite/                   # Migrations (NNN_name.sql)
-│   ├── bigquery/                 # Migrations (NNN_name.sql) — mirror of sqlite/
-│   └── postgres/                 # Migrations (NNN_name.sql) — target backend, ADR-0042
+│   └── postgres/                 # Migrations (NNN_name.sql) — single tree, ADR-0043
 ├── integrations/
 │   └── openclaw/                 # AI assistant skill + wrapper
 ├── docs/
@@ -192,7 +183,7 @@ sequenceDiagram
     end
 ```
 
-Reports read from views, not raw tables. Views encode the business logic (sign normalization for credit-card transactions, internal-transfer exclusion, effective categorization with overrides, and display labels that fall back from `description` to `merchant_name` to `raw_description`). See `schema/sqlite/033_transaction_anatomy.sql`.
+Reports read from views, not raw tables. Views encode the business logic (sign normalization for credit-card transactions, internal-transfer exclusion, effective categorization with overrides, and display labels that fall back from `description` to `merchant_name` to `raw_description`). See the transaction anatomy migration in `schema/postgres/`.
 
 Recurring human-reviewed transactions can inherit `description`, `purpose`, and trusted human category from prior same-merchant or same-raw-description history. This is direct replication with amount-tolerant donor scoring, not automatic rule creation; see [ADR-0033](adr/0033-recurring-human-review-replication.md).
 
@@ -229,39 +220,35 @@ See [ADR-0007](adr/0007-atomic-self-update.md). On macOS, the running binary ato
 The `FinanceStore` trait is the seam between domain code and persistence. It is intentionally wide (~50 methods) because:
 
 1. The domain is finite. phai is not a generic ORM — every method maps to a well-known query.
-2. Pushing logic into the trait keeps each backend's implementation flat and auditable. The same SQL idea lives in parallel files, side by side; that makes review for parity easy.
+2. Pushing logic into the trait keeps the implementation flat and auditable.
 3. Reports are first-class methods (`daily_pulse`, `card_summary`, `cashflow`, …) because they bundle the business logic that distinguishes "raw amounts" from "what you should see."
 
-### Postgres backend
+### Postgres persistence
 
-`storage/postgres.rs` holds `PostgresStore`, built on `tokio-postgres` with a `deadpool-postgres` pool, and implements every `FinanceStore` method with `LocalStore` behavior. Money maps to `rust_decimal::Decimal` through `NUMERIC`; a URL that asks for TLS (`sslmode=require`, as Neon's does) connects through `rustls` with `webpki-roots`, while a URL without it connects in plain text. `AppConfig.database_url` selects the backend (overridden by `PHAI_DATABASE_URL`); `phai auth setup --backend postgres --database-url <url>` writes it, and every place that shows it masks the password. Its migration tree is `schema/postgres/`: one idempotent migration per `schema/sqlite/` file, with the same numeric prefix and meaning, written for PostgreSQL 17. See [ADR-0042](adr/0042-postgres-storage-backend.md).
+`storage/postgres.rs` holds `PostgresStore`, built on `tokio-postgres` with a `deadpool-postgres` pool, and implements every `FinanceStore` method. Money maps to `rust_decimal::Decimal` through `NUMERIC`; a URL that asks for TLS (`sslmode=require`, as Neon's does) connects through `rustls` with `webpki-roots`, while a URL without it connects in plain text. The configuration requires `database_url` (overridden by `PHAI_DATABASE_URL`); `phai auth setup --database-url <url>` writes it, and every place that shows it masks the password. Its migration tree is `schema/postgres/`, written for PostgreSQL 17 with one idempotent migration per change. See [ADR-0043](adr/0043-postgres-only-persistence.md).
+
+The primary database runs on the household server's PostgreSQL 17 cluster. A one-way push (`ops/household/phai-neon-push`) restores a full dump over the Neon copy in one transaction, refusing when the copy holds a newer write; see [docs/runbooks/neon-failover.md](runbooks/neon-failover.md).
 
 ### Postgres test harness
 
-`phai_core::test_support::postgres` (behind the `test-support` cargo feature) starts a private cluster for a test: `initdb` into a temporary directory, `pg_ctl start` on a free local port, a fresh database and a connection URL. It finds the binaries through `PHAI_TEST_PG_BIN`, then `PATH`, then `pg_config --bindir`, and its guard stops the cluster on drop and on panic. Tests never read `.env.local` and never connect to Neon or the household server.
+`phai_core::test_support::postgres` (behind the `test-support` cargo feature) starts a private cluster for a test: `initdb` into a temporary directory, `pg_ctl start` on a free local port, a fresh database and a connection URL. It finds the binaries through `PHAI_TEST_PG_BIN`, then `PATH`, then `pg_config --bindir`, and its guard stops the cluster on drop and on panic. Tests use only that throwaway cluster, with synthetic fixtures; they never read `.env.local` and never connect to Neon or the household server.
 
 When adding a new method:
 
 - Add it to the trait in `storage/mod.rs`.
-- Implement it in `storage/local.rs`, `storage/bigquery.rs` and `storage/postgres.rs` in the same PR.
-- If the implementation needs a new view, add a migration to `schema/sqlite/`, `schema/bigquery/` and `schema/postgres/` with the same numeric prefix and semantics.
-- E2E test against SQLite (`tempfile` + `serial_test`); the Postgres path is proven on the throwaway cluster through `--features test-support`; the BigQuery path is exercised by parity review and by smoke tests in the author's environment.
-
-### Known backend-divergence
-
-The backend-parity principle is a promise, not an invariant — there is one place where it is currently broken:
-
-- **Splits and receipt-item analytics are BigQuery-only.** The schema (`schema/bigquery/014_transaction_splits.sql`) and the implementation in `storage/bigquery.rs` cover `tx split preview/apply/show/clear`, `report split-candidates`, and `report item-prices`. The SQLite impl returns `split_bigquery_only_error()` on each; `PostgresStore` matches `LocalStore` and does not port them in this layer (ADR-0042). The CLI surfaces this clearly. Tracked as parity debt — see [docs/ABSTRACTIONS.md §Splits](ABSTRACTIONS.md#splits) and [docs/tx-splits-cli-test-plan.md](tx-splits-cli-test-plan.md).
-
-New backend-divergence should be a deliberate choice with a documented reason in the migration file header and a tracking note here, not a silent drift.
+- Implement it in `storage/postgres.rs` in the same PR.
+- If the implementation needs a new view, add a migration to `schema/postgres/` only.
+- Test it on the throwaway Postgres cluster through the `test-support` feature. E2E tests in `crates/phai-cli/tests/` use the same cluster.
 
 ## CI & Release
 
 `.github/workflows/ci.yml`:
 
-- `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace --features phai-core/test-support` (Postgres tests run against the throwaway cluster)
+- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --workspace --all-features` — CI installs PostgreSQL if needed, sets `PHAI_TEST_PG_BIN` to its bin directory, and runs every test on the throwaway cluster
 - `cargo audit` via `rustsec/audit-check@v2`
 - `cargo deny check licenses`
+
+CI needs no cloud secret: tests never connect to Neon, the household server or any external database.
 
 Release Please runs on `main`, parses Conventional Commits, and maintains an open release PR with the next version and CHANGELOG. The whole workspace ships as a single version (sourced from `workspace.package.version`, one root release-please package, one `vX.Y.Z` tag) — see [ADR-0020](adr/0020-single-workspace-version.md). Merging that PR triggers the release workflow which builds, uploads, and signs platform tarballs. The CLI's self-updater consumes those releases.
 
@@ -272,7 +259,7 @@ Release Please runs on `main`, parses Conventional Commits, and maintains an ope
 | Add a CLI subcommand | `crates/phai-cli/src/main.rs` (clap derive) |
 | Add a report | New `FinanceStore` method + `human_format.rs` formatter + view migration |
 | Add a domain model | `crates/phai-core/src/models.rs` |
-| Change a storage shape | New migration in `schema/sqlite/`, `schema/bigquery/` and `schema/postgres/`; update `migrations.rs` |
+| Change a storage shape | New migration in `schema/postgres/`; update `migrations.rs` |
 | Add a bank aggregator | New module beside `pluggy.rs`; do **not** generalize prematurely |
 | Tune classification | `rules` table (runtime) or `enrichment/` (heuristics + LLM glue) |
 | Change reporting voice | `human_format.rs` + update [REPORTING_UX.md](../REPORTING_UX.md) |

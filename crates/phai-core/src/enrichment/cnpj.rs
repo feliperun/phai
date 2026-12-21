@@ -5,11 +5,10 @@
 //! - **L1 (moka)**: in-process `Cache<String, Option<CnpjInfo>>` with
 //!   `TTL=24h`, `TTI=4h`, capacity 50_000. Lives for the runtime of the
 //!   pipeline.
-//! - **L2 (SQLite)**: `cnpj_cache` table in `finance-os.local.db`,
-//!   `TTL=30d`. Survives across runs and is shared between BigQuery and
-//!   Local backends (both write to the local SQLite for caching).
+//! - **L2 (Postgres)**: `cnpj_cache` table, `TTL=30d`. Survives across
+//!   runs and is shared by every store backed by Postgres.
 //!
-//! Flow: moka → SQLite → BrasilAPI HTTP. Failures on the HTTP path
+//! Flow: moka → Postgres → BrasilAPI HTTP. Failures on the HTTP path
 //! (429, 5xx, network) return `Ok(None)` *and do not poison the cache*;
 //! 404 caches `None` (the CNPJ does not exist, no point re-querying).
 //!
@@ -21,16 +20,11 @@
 //!   2. 2-digit *division* fallback (e.g. `56` → restaurante)
 
 use super::types::CnpjInfo;
-use anyhow::{Context, Result};
-use chrono::{DateTime, Duration, Utc};
+use crate::storage::FinanceStore;
+use anyhow::Result;
 use moka::future::Cache;
-use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::Value;
-use std::path::Path;
-
-/// SQLite cache freshness window.
-const SQLITE_TTL: Duration = Duration::days(30);
 
 /// Returns the 14-digit unformatted CNPJ from a transaction's
 /// `metadata_json`. Walks `raw.paymentData.receiver.documentNumber`,
@@ -143,7 +137,7 @@ struct BrasilApiSecondaryCnae {
 pub async fn lookup_cnpj(
     http: &reqwest::Client,
     moka_cache: &Cache<String, Option<CnpjInfo>>,
-    sqlite_path: Option<&Path>,
+    store: &dyn FinanceStore,
     cnpj: &str,
 ) -> Result<Option<CnpjInfo>> {
     let normalized = match normalize_cnpj(cnpj) {
@@ -156,19 +150,17 @@ pub async fn lookup_cnpj(
         return Ok(hit);
     }
 
-    // L2: SQLite — skipped when no local DB is configured (BigQuery-only setups).
-    if let Some(path) = sqlite_path {
-        match read_sqlite_cache(path, &normalized) {
-            Ok(Some(entry)) => {
-                moka_cache.insert(normalized.clone(), entry.clone()).await;
-                return Ok(entry);
-            }
-            Ok(None) => {}
-            Err(err) => {
-                eprintln!(
-                    "aviso: cnpj_cache sqlite read falhou para {normalized}: {err:#}; consultando BrasilAPI"
-                );
-            }
+    // L2: Postgres cnpj_cache.
+    match store.read_cnpj_cache(&normalized).await {
+        Ok(Some(entry)) => {
+            moka_cache.insert(normalized.clone(), entry.clone()).await;
+            return Ok(entry);
+        }
+        Ok(None) => {}
+        Err(err) => {
+            eprintln!(
+                "aviso: cnpj_cache postgres read falhou para {normalized}: {err:#}; consultando BrasilAPI"
+            );
         }
     }
 
@@ -177,22 +169,18 @@ pub async fn lookup_cnpj(
     match fetched {
         FetchOutcome::Found(info) => {
             let value = Some(info);
-            if let Some(path) = sqlite_path {
-                if let Err(err) = write_sqlite_cache(path, &normalized, &value) {
-                    eprintln!("aviso: cnpj_cache sqlite write falhou para {normalized}: {err:#}");
-                }
+            if let Err(err) = store.write_cnpj_cache(&normalized, value.as_ref()).await {
+                eprintln!("aviso: cnpj_cache postgres write falhou para {normalized}: {err:#}");
             }
             moka_cache.insert(normalized, value.clone()).await;
             Ok(value)
         }
         FetchOutcome::NotFound => {
             // Negative cache: avoid re-querying for 30 days.
-            if let Some(path) = sqlite_path {
-                if let Err(err) = write_sqlite_cache(path, &normalized, &None) {
-                    eprintln!(
-                        "aviso: cnpj_cache sqlite write (404) falhou para {normalized}: {err:#}"
-                    );
-                }
+            if let Err(err) = store.write_cnpj_cache(&normalized, None).await {
+                eprintln!(
+                    "aviso: cnpj_cache postgres write (404) falhou para {normalized}: {err:#}"
+                );
             }
             moka_cache.insert(normalized, None).await;
             Ok(None)
@@ -257,65 +245,6 @@ async fn fetch_brasilapi(http: &reqwest::Client, cnpj: &str) -> FetchOutcome {
             .collect(),
     };
     FetchOutcome::Found(info)
-}
-
-fn read_sqlite_cache(path: &Path, cnpj: &str) -> Result<Option<Option<CnpjInfo>>> {
-    let conn = Connection::open(path)
-        .with_context(|| format!("Falha ao abrir {} para cnpj_cache", path.display()))?;
-    let row = conn
-        .query_row(
-            "SELECT found, data_json, fetched_at FROM cnpj_cache WHERE cnpj = ?1",
-            [cnpj],
-            |r| {
-                let found: i64 = r.get(0)?;
-                let data_json: Option<String> = r.get(1)?;
-                let fetched_at: String = r.get(2)?;
-                Ok((found, data_json, fetched_at))
-            },
-        )
-        .optional()
-        .context("Falha ao ler cnpj_cache")?;
-
-    let Some((found, data_json, fetched_at)) = row else {
-        return Ok(None);
-    };
-
-    let fetched = DateTime::parse_from_rfc3339(&fetched_at)
-        .with_context(|| format!("fetched_at inválido em cnpj_cache: {fetched_at}"))?
-        .with_timezone(&Utc);
-    if Utc::now() - fetched > SQLITE_TTL {
-        return Ok(None);
-    }
-
-    if found == 0 {
-        return Ok(Some(None));
-    }
-    let json = data_json.context("cnpj_cache linha com found=1 sem data_json")?;
-    let info: CnpjInfo =
-        serde_json::from_str(&json).context("Falha ao parsear cnpj_cache.data_json")?;
-    Ok(Some(Some(info)))
-}
-
-fn write_sqlite_cache(path: &Path, cnpj: &str, info: &Option<CnpjInfo>) -> Result<()> {
-    let conn = Connection::open(path)
-        .with_context(|| format!("Falha ao abrir {} para cnpj_cache", path.display()))?;
-    let (found, data_json) = match info {
-        Some(value) => (
-            1i64,
-            Some(serde_json::to_string(value).context("Falha ao serializar CnpjInfo")?),
-        ),
-        None => (0i64, None),
-    };
-    conn.execute(
-        "INSERT INTO cnpj_cache (cnpj, found, data_json, fetched_at) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(cnpj) DO UPDATE SET
-             found = excluded.found,
-             data_json = excluded.data_json,
-             fetched_at = excluded.fetched_at",
-        params![cnpj, found, data_json, Utc::now().to_rfc3339()],
-    )
-    .context("Falha ao gravar cnpj_cache")?;
-    Ok(())
 }
 
 #[cfg(test)]

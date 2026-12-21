@@ -14,7 +14,7 @@ These come first because violations are the hardest to undo.
 
 - **No personal data in shared source.** Never hardcode personal counterparties, account labels, statement fingerprints, or production-derived values into Rust files, SQL migrations, fixtures, tests, or docs.
 - **Classification belongs in the runtime.** User-specific patterns live in the `rules` table or in private configuration — not in `enrichment/heuristics.rs`, not in migrations, not in tests.
-- **Migrations are generic.** Shared migrations under `schema/sqlite/`, `schema/bigquery/`, and `schema/postgres/` may create infrastructure (tables, views, indexes). They must not embed personal names, account numbers, or institution-specific text.
+- **Migrations are generic.** Shared migrations under `schema/postgres/` may create infrastructure (tables, views, indexes). They must not embed personal names, account numbers, or institution-specific text.
 - **Fixtures are synthetic.** All committed fixtures and test data must be plausible-but-fake. If a real bug needs a real-data repro, reproduce it locally and translate the failure into a synthetic test.
 - **Bug fixes vs. data fixes.** If a real-user bug requires a data correction, implement the generic engine support in shared code, then apply the private rule or data fix outside this repository.
 - **Reporting UX rules** live in [REPORTING_UX.md](REPORTING_UX.md). Read that before formatting any user-facing finance output.
@@ -43,7 +43,7 @@ Run the full local check suite below, then verify the release-readiness checklis
 ```bash
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
-cargo test --workspace
+cargo test --workspace --all-features
 ```
 
 ---
@@ -62,7 +62,7 @@ cargo test --workspace
 Red → Green → Refactor → Commit. One cycle per commit.
 
 - Bug fixes: write a failing regression test first, then fix.
-- New behavior: add targeted coverage close to the changed code. E2E tests prefer the SQLite backend over mocks.
+- New behavior: add targeted coverage close to the changed code. E2E tests run against the throwaway Postgres cluster (`phai_core::test_support::postgres`) with synthetic fixtures, not mocks.
 - Exception: pure docs, formatting, or release-only changes.
 
 **Test quality (Kent Beck's Desiderata):** Isolated · Deterministic · Fast · Behavioral · Structure-insensitive · Specific · Predictive. Fix flaky tests first.
@@ -72,12 +72,14 @@ Red → Green → Refactor → Commit. One cycle per commit.
 ```bash
 cargo fmt --all -- --check       # formatting
 cargo clippy --all-targets --all-features -- -D warnings   # lints as errors
-cargo test --workspace            # unit + integration + e2e (SQLite backend)
+cargo test --workspace --all-features   # unit + integration + e2e (throwaway Postgres cluster)
 cargo audit                       # security advisories (CI: rustsec/audit-check)
 cargo deny check licenses         # license policy
 ```
 
-CI mirrors this and runs on every PR (`.github/workflows/ci.yml`).
+Tests use only the throwaway cluster of `phai_core::test_support::postgres` (`PostgresCluster::start`), with `PHAI_TEST_PG_BIN` pointing at the Postgres binaries; they never connect to the household server, Neon or any external database.
+
+CI mirrors this and runs on every PR (`.github/workflows/ci.yml`) without any cloud secret: it installs PostgreSQL if needed, sets `PHAI_TEST_PG_BIN`, and runs every test on the throwaway cluster.
 
 ### Code conventions (enforced by clippy + review)
 
@@ -85,15 +87,16 @@ CI mirrors this and runs on every PR (`.github/workflows/ci.yml`).
 - **All monetary amounts use `rust_decimal::Decimal`. Never `f64`, never `f32`.** Parse from strings, serialize via the `serde` feature.
 - SQL parameters are **bound**, never string-interpolated. The only exception is table identifiers validated against the allowlist in `storage::mod::validate_table_name`.
 - Every write operation emits an `AuditEvent` (see [docs/ABSTRACTIONS.md](docs/ABSTRACTIONS.md#audit-events)).
-- New migrations are **idempotent** and land **only in `schema/postgres/`** in the same commit as the code that needs them (see [ADR-0043](docs/adr/0043-postgres-only-persistence.md)); SQLite and BigQuery are retired. Numbering is monotonic.
+- New migrations are **idempotent** and land **only in `schema/postgres/`** in the same commit as the code that needs them (see [ADR-0043](docs/adr/0043-postgres-only-persistence.md)); Postgres is the only persistence. Numbering is monotonic.
 - No `#[allow(...)]` to silence clippy. Fix the code.
 
 ### Migrations
 
 - Idempotent by construction: `CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE VIEW`, guarded backfills.
-- Single-tree migration rule (ADR-0043): every new migration lands **only in `schema/postgres/`**, after the highest existing Postgres migration number. Do not add migrations to `schema/sqlite/` or `schema/bigquery/`; those trees are retired.
+- Single-tree migration rule (ADR-0043): every new migration lands **only in `schema/postgres/`**, after the highest existing Postgres migration number. There is no other migration tree.
 - Postgres migrations are written for PostgreSQL 17 (`NUMERIC`, `DATE`/`TIMESTAMPTZ`, `JSONB`, `BOOLEAN`).
 - Embedded into the binary at compile time via `include_str!`. After adding a file, also register it in `crates/phai-core/src/migrations.rs`.
+- The primary database lives on the household server's PostgreSQL 17 cluster; a one-way push keeps an off-site copy on Neon. See [docs/runbooks/neon-failover.md](docs/runbooks/neon-failover.md).
 
 ### Code health gate — Sentrux (mandatory)
 
@@ -175,9 +178,7 @@ crates/
   phai-cli/    Binary, report formatters, auto-update, command surface
     web/       LiveStore + React web app for `phai serve` (built to web/dist, embedded)
 schema/
-  sqlite/         SQLite migrations (local backend)
-  bigquery/       BigQuery migrations (production backend)
-  postgres/       Postgres migrations (single persistence, ADR-0043)
+  postgres/       Postgres migrations (the single persistence, ADR-0043)
 integrations/
   openclaw/       AI assistant skill + wrapper
 docs/
@@ -189,7 +190,7 @@ docs/
 
 ```bash
 cargo run -p phai-cli -- --help            # explore CLI
-cargo test -p phai-cli                     # E2E tests against SQLite
+cargo test -p phai-cli                     # E2E tests on the throwaway Postgres cluster
 cargo test -p phai-core                    # core unit tests
 cargo deny check licenses                     # license policy
 cargo audit                                   # vulnerability scan
@@ -199,7 +200,7 @@ cargo audit                                   # vulnerability scan
 
 The interactive UI is a LiveStore + React (Vite) app under `crates/phai-cli/web/`, embedded
 into the binary via `include_dir!("web/dist")`. It is **client-only** (no LiveStore sync
-backend); writes flush to the Rust bridge (`/api/*`), which is the BigQuery/SQLite system of
+backend); writes flush to the Rust bridge (`/api/*`), which is backed by the Postgres system of
 record. The JS build runs only in CI / locally — never on the end user's machine (ADR-0001).
 
 ```bash

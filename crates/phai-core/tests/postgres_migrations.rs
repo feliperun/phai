@@ -58,11 +58,7 @@ async fn apply_tree_once(store: &PostgresStore, paths: &[PathBuf], pass: u32) {
 }
 
 #[test]
-fn postgres_migrations_prefixes_match_sqlite() {
-    let sqlite_prefixes: Vec<String> = migration_paths("sqlite")
-        .iter()
-        .map(|path| migration_prefix(path))
-        .collect();
+fn postgres_migrations_prefixes_cover_001_through_045() {
     let postgres_prefixes: Vec<String> = migration_paths("postgres")
         .iter()
         .map(|path| migration_prefix(path))
@@ -72,31 +68,10 @@ fn postgres_migrations_prefixes_match_sqlite() {
         !postgres_prefixes.is_empty(),
         "no Postgres migrations found"
     );
-    assert!(
-        postgres_prefixes.len() >= sqlite_prefixes.len(),
-        "Postgres must cover every SQLite migration prefix"
-    );
+    let expected: Vec<String> = (1..=45).map(|n| format!("{n:03}")).collect();
     assert_eq!(
-        &postgres_prefixes[..sqlite_prefixes.len()],
-        sqlite_prefixes.as_slice(),
-        "Postgres and SQLite migration prefixes must correspond through 043"
-    );
-    assert_eq!(postgres_prefixes.first().map(String::as_str), Some("001"));
-    assert_eq!(postgres_prefixes.last().map(String::as_str), Some("045"));
-    for expected in ["041", "042", "043", "044", "045"] {
-        assert!(
-            postgres_prefixes.iter().any(|prefix| prefix == expected),
-            "missing Postgres migration prefix {expected}"
-        );
-    }
-    let postgres_only: Vec<&str> = postgres_prefixes[sqlite_prefixes.len()..]
-        .iter()
-        .map(String::as_str)
-        .collect();
-    assert_eq!(
-        postgres_only,
-        ["044", "045"],
-        "Postgres-only split and receipt migrations follow 043"
+        postgres_prefixes, expected,
+        "Postgres migration prefixes must be contiguous from 001 through 045"
     );
 }
 

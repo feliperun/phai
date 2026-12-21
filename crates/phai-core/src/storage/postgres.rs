@@ -1,4 +1,5 @@
 use super::{validate_table_name, FinanceStore, TransactionAnatomyPatch};
+use crate::enrichment::types::CnpjInfo;
 use crate::models::{
     AccountRecord, AccountSnapshotRecord, AuditEvent, BudgetStatusRow, CardClosedTransactionRow,
     CardSummaryRow, CashflowRow, CategoryBudgetRecord, CategoryRecord, CheckingBalance,
@@ -12,7 +13,7 @@ use crate::splits::{
 };
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
-use chrono::{Datelike, Days, NaiveDate, Utc};
+use chrono::{Datelike, Days, Duration, NaiveDate, Utc};
 use deadpool_postgres::{Manager, Pool};
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
@@ -419,24 +420,11 @@ fn card_summary_row_from_row(row: Row) -> Result<CardSummaryRow> {
     Ok(CardSummaryRow {
         month_ref: row.try_get(0)?,
         account_id: row.try_get(1)?,
-        total_charges: sqlite_real_decimal(total_charges),
-        open_amount: sqlite_real_decimal(open_amount),
-        installments_future: sqlite_real_decimal(installments_future),
+        total_charges,
+        open_amount,
+        installments_future,
         transaction_count: row.try_get(5)?,
     })
-}
-
-/// Render a rounded monetary aggregate the way SQLite's
-/// `CAST(ROUND(...) AS TEXT)` renders a REAL value: up to two decimal places
-/// with trailing zeros stripped, but always at least one decimal digit
-/// (`150.0`, `152.3`, `0.0`). Postgres NUMERIC keeps a fixed scale instead,
-/// so normalise it here to keep report output byte-identical across backends.
-fn sqlite_real_decimal(value: Decimal) -> Decimal {
-    let mut normalized = value.round_dp(2).normalize();
-    if normalized.scale() == 0 {
-        normalized.rescale(1);
-    }
-    normalized
 }
 
 fn decimal_to_cents(value: Decimal) -> Result<i64> {
@@ -498,6 +486,63 @@ impl FinanceStore for PostgresStore {
                 &[&version, &Utc::now()],
             )
             .await?;
+        Ok(())
+    }
+
+    async fn read_cnpj_cache(&self, cnpj: &str) -> Result<Option<Option<CnpjInfo>>> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "
+                SELECT found, data_json, fetched_at
+                FROM cnpj_cache
+                WHERE cnpj = $1
+                ",
+                &[&cnpj],
+            )
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let found: bool = row.try_get(0)?;
+        let data_json: Option<Value> = row.try_get(1)?;
+        let fetched_at: chrono::DateTime<Utc> = row.try_get(2)?;
+        if Utc::now() - fetched_at > Duration::days(30) {
+            return Ok(None);
+        }
+        if !found {
+            return Ok(Some(None));
+        }
+        let data = data_json.context("cnpj_cache linha com found=true sem data_json")?;
+        let info: CnpjInfo =
+            serde_json::from_value(data).context("Falha ao parsear cnpj_cache.data_json")?;
+        Ok(Some(Some(info)))
+    }
+
+    async fn write_cnpj_cache(&self, cnpj: &str, info: Option<&CnpjInfo>) -> Result<()> {
+        let (found, data_json) = match info {
+            Some(value) => (
+                true,
+                Some(serde_json::to_value(value).context("Falha ao serializar CnpjInfo")?),
+            ),
+            None => (false, None),
+        };
+        let fetched_at = Utc::now();
+        let client = self.client().await?;
+        client
+            .execute(
+                "
+                INSERT INTO cnpj_cache (cnpj, found, data_json, fetched_at)
+                VALUES ($1, $2, $3, $4)
+                ON CONFLICT (cnpj) DO UPDATE SET
+                    found = EXCLUDED.found,
+                    data_json = EXCLUDED.data_json,
+                    fetched_at = EXCLUDED.fetched_at
+                ",
+                &[&cnpj, &found, &data_json, &fetched_at],
+            )
+            .await
+            .context("Falha ao gravar cnpj_cache")?;
         Ok(())
     }
 
@@ -643,7 +688,7 @@ impl FinanceStore for PostgresStore {
                   currency_code, source, actor_id, idempotency_key, metadata_json,
                   created_at
                 FROM account_snapshots
-                ORDER BY account_id, snapshot_date DESC, created_at DESC
+                ORDER BY account_id, snapshot_date DESC, created_at DESC, snapshot_id DESC
                 ",
                 &[],
             )
@@ -973,7 +1018,7 @@ impl FinanceStore for PostgresStore {
                 FROM forecast_template
                 WHERE ($1::text IS NULL OR kind = $1)
                   AND ($2::text IS NULL OR status = $2)
-                ORDER BY created_at DESC
+                ORDER BY created_at DESC, template_id DESC
                 ",
                 &[&kind, &status],
             )
@@ -1130,7 +1175,7 @@ impl FinanceStore for PostgresStore {
                        metadata_json, actor_id, idempotency_key, created_at, updated_at
                 FROM plan_scenario
                 WHERE ($1::text IS NULL OR status = $1)
-                ORDER BY created_at DESC
+                ORDER BY created_at DESC, scenario_id DESC
                 ",
                 &[&status],
             )
@@ -1264,7 +1309,7 @@ impl FinanceStore for PostgresStore {
                 FROM plan_change
                 WHERE scenario_id = $1
                   AND ($2::text IS NULL OR status = $2)
-                ORDER BY created_at ASC
+                ORDER BY created_at ASC, change_id ASC
                 ",
                 &[&scenario_id, &status],
             )
@@ -1315,7 +1360,7 @@ impl FinanceStore for PostgresStore {
                 FROM forecast
                 WHERE idempotency_key = $1
                   AND status != 'descartado'
-                ORDER BY created_at ASC
+                ORDER BY created_at ASC, forecast_id ASC
                 LIMIT 1
                 ",
                 &[&idempotency_key],
@@ -2450,7 +2495,7 @@ impl FinanceStore for PostgresStore {
                   category_id, source, payment_status, account_id
                 FROM v_daily_pulse
                 WHERE transaction_date >= $1
-                ORDER BY transaction_date DESC, amount::text ASC, transaction_id ASC
+                ORDER BY transaction_date DESC, amount ASC, transaction_id ASC
                 ",
                 &[&since],
             )
@@ -2535,7 +2580,7 @@ impl FinanceStore for PostgresStore {
                 SELECT month_ref, category_id, account_id, expenses, expense_count
                 FROM v_monthly_spend
                 WHERE ($1::text IS NULL OR month_ref = $1)
-                ORDER BY month_ref DESC, expenses::text DESC, category_id ASC, account_id ASC
+                ORDER BY month_ref DESC, expenses DESC, category_id ASC, account_id ASC
                 ",
                 &[&month_ref],
             )
@@ -2547,7 +2592,7 @@ impl FinanceStore for PostgresStore {
                     month_ref: row.try_get(0)?,
                     category_id: row.try_get(1)?,
                     account_id: row.try_get(2)?,
-                    expenses: sqlite_real_decimal(expenses),
+                    expenses,
                     expense_count: row.try_get(4)?,
                 })
             })
@@ -2675,10 +2720,10 @@ impl FinanceStore for PostgresStore {
                 let net: Decimal = row.try_get(4)?;
                 Ok(CashflowRow {
                     month_ref: row.try_get(0)?,
-                    income: sqlite_real_decimal(income),
-                    expenses: sqlite_real_decimal(expenses),
-                    expense_reduction: sqlite_real_decimal(expense_reduction),
-                    net: sqlite_real_decimal(net),
+                    income,
+                    expenses,
+                    expense_reduction,
+                    net,
                     opening_balance: None,
                     closing_balance: None,
                 })
@@ -2723,7 +2768,7 @@ impl FinanceStore for PostgresStore {
                     FROM account_snapshots
                     WHERE account_id = $1
                       AND snapshot_date <= $2
-                    ORDER BY snapshot_date DESC, created_at DESC
+                    ORDER BY snapshot_date DESC, created_at DESC, snapshot_id DESC
                     LIMIT 1
                     ",
                     &[account_id, &target],
@@ -2808,9 +2853,9 @@ impl FinanceStore for PostgresStore {
                     actual_amount: if actual_amount.is_zero() {
                         Decimal::ZERO
                     } else {
-                        sqlite_real_decimal(actual_amount)
+                        actual_amount
                     },
-                    variance: sqlite_real_decimal(variance),
+                    variance,
                     status: row.try_get(9)?,
                 })
             })
@@ -2831,7 +2876,7 @@ impl FinanceStore for PostgresStore {
                   transaction_count
                 FROM v_card_summary
                 WHERE ($1::text IS NULL OR month_ref = $1)
-                ORDER BY month_ref DESC, total_charges::text DESC, account_id ASC
+                ORDER BY month_ref DESC, total_charges DESC, account_id ASC
                 ",
                 &[&month_ref],
             )
@@ -3001,7 +3046,7 @@ impl FinanceStore for PostgresStore {
                     transaction_date: row.try_get(3)?,
                     label: row.try_get(4)?,
                     description: row.try_get(5)?,
-                    amount: sqlite_real_decimal(amount),
+                    amount,
                     category_id: row.try_get(7)?,
                     payment_status: row.try_get(8)?,
                     metadata_json: row.try_get(9)?,
@@ -3155,7 +3200,7 @@ impl FinanceStore for PostgresStore {
         for row in spend_rows {
             let category_id: String = row.try_get(0)?;
             let expenses: Decimal = row.try_get(1)?;
-            spend_by_cat.insert(category_id, sqlite_real_decimal(expenses));
+            spend_by_cat.insert(category_id, expenses);
         }
 
         let budget_rows = client

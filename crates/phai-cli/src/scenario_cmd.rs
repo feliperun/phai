@@ -860,7 +860,7 @@ pub(crate) struct PromotionSummary {
 /// Deterministic promotion order: template-level cuts first, then per-row
 /// edits, then additions. Every write is idempotent via natural keys
 /// (`scenario-{scenario_id}-{change_id}` — ADR-0022), so a retry after a
-/// partial BigQuery failure re-executes as a no-op.
+/// partial Postgres failure re-executes as a no-op.
 fn promotion_rank(kind: &str) -> u8 {
     match PlanChangeKind::parse(kind) {
         Some(PlanChangeKind::EndTemplate) => 0,

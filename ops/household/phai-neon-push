@@ -7,10 +7,43 @@
 # have been writing to Neon (failover) and pushing would erase those writes.
 # The push then refuses and exits 3 until the failback in the runbook is done.
 #
-# Env: NEON_URL (required), SOURCE_DB (default phai).
+# Env: NEON_URL (required), SOURCE_URL (optional), SOURCE_DB (default phai).
+# When SOURCE_URL is set it is used directly for the guard query and pg_dump;
+# otherwise the peer-authenticated runuser -u postgres path is kept for the
+# household server. Both values come from the unit environment, never .env.local.
 set -euo pipefail
 : "${NEON_URL:?NEON_URL is required}"
 source_db="${SOURCE_DB:-phai}"
+source_url="${SOURCE_URL:-}"
+
+if [[ -n "$source_url" && "$source_url" == "$NEON_URL" ]]; then
+  echo "phai-neon-push refused: SOURCE_URL and NEON_URL point to the same database. Refusing to overwrite the primary." >&2
+  exit 2
+fi
+
+source_psql() {
+  if [[ -n "$source_url" ]]; then
+    psql -X -At -d "$source_url" "$@"
+  else
+    runuser -u postgres -- psql -X -At -d "$source_db" "$@"
+  fi
+}
+
+source_pg_dump() {
+  if [[ -n "$source_url" ]]; then
+    pg_dump -Fc --no-owner --no-privileges "$source_url"
+  else
+    runuser -u postgres -- pg_dump -Fc --no-owner --no-privileges "$source_db"
+  fi
+}
+
+identity_sql="select current_database() || '|' || coalesce(inet_server_addr()::text, 'local') || '|' || coalesce(inet_server_port()::text, '')"
+source_identity=$(source_psql -c "$identity_sql")
+destination_identity=$(psql -X -At -d "$NEON_URL" -c "$identity_sql")
+if [[ "$source_identity" == "$destination_identity" ]]; then
+  echo "phai-neon-push refused: source and destination are the same database ($source_identity). Refusing to overwrite the primary." >&2
+  exit 2
+fi
 
 marker_sql="select greatest(
   coalesce((select max(event_timestamp) from audit_log), '-infinity'::timestamptz),
@@ -20,11 +53,11 @@ has_tables_sql="select to_regclass('public.audit_log') is not null
   and to_regclass('public.transactions') is not null
   and to_regclass('public.forecast') is not null"
 
-home=$(runuser -u postgres -- psql -X -At -d "$source_db" -c "$marker_sql")
+home=$(source_psql -c "$marker_sql")
 if [[ "$(psql -X -At -d "$NEON_URL" -c "$has_tables_sql")" == "t" ]]; then
   neon=$(psql -X -At -d "$NEON_URL" -c "$marker_sql")
-  newer=$(echo "select (:'n')::timestamptz > (:'h')::timestamptz" |
-    runuser -u postgres -- psql -X -At -d "$source_db" -v n="$neon" -v h="$home")
+  newer=$(printf '%s\n' "select (:'n')::timestamptz > (:'h')::timestamptz" |
+    source_psql -v n="$neon" -v h="$home")
   if [[ "$newer" == "t" ]]; then
     echo "phai-neon-push refused: Neon has a write at $neon, newer than the household database ($home). Fail back first (runbook), then push." >&2
     exit 3
@@ -33,6 +66,7 @@ fi
 
 dump=$(mktemp /tmp/phai-neon-push.XXXXXX)
 trap 'rm -f "$dump"' EXIT
-runuser -u postgres -- pg_dump -Fc --no-owner --no-privileges "$source_db" > "$dump"
+source_pg_dump > "$dump"
 pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction -d "$NEON_URL" "$dump"
-echo "phai-neon-push ok: $(stat -c %s "$dump") bytes, last write $home"
+size=$(wc -c < "$dump" | tr -d '[:space:]')
+echo "phai-neon-push ok: $size bytes, last write $home"

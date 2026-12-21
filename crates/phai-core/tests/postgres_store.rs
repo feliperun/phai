@@ -1,4 +1,5 @@
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use phai_core::enrichment::types::CnpjInfo;
 use phai_core::models::{
     AccountRecord, AccountSnapshotRecord, AuditEvent, CategoryBudgetRecord, CategoryRecord,
     ForecastRecord, ForecastTemplateRecord, PlanChangeRecord, PlanScenarioRecord, RuleRecord,
@@ -1984,4 +1985,140 @@ async fn postgres_splits_candidates_and_item_prices() {
     assert!(store.item_prices("", None).await.unwrap().is_empty());
     let candidates = store.split_candidates(day(2026, 2, 1)).await.unwrap();
     assert!(candidates.iter().any(|row| row.transaction_id == "tx-a"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial]
+async fn postgres_store_cnpj_cache_found_and_not_found() {
+    let (_cluster, store) = setup().await;
+
+    let found = CnpjInfo {
+        cnpj: "12345678000190".to_string(),
+        razao_social: "Empresa Exemplo Ltda".to_string(),
+        nome_fantasia: Some("Exemplo".to_string()),
+        cnae_fiscal: 5611201,
+        cnae_descricao: "Restaurantes".to_string(),
+        cnaes_secundarios: vec![(5611202, "Serviços de alimentação".to_string())],
+    };
+    store
+        .write_cnpj_cache("12345678000190", Some(&found))
+        .await
+        .unwrap();
+    store
+        .write_cnpj_cache("00000000000191", None)
+        .await
+        .unwrap();
+
+    let hit = store
+        .read_cnpj_cache("12345678000190")
+        .await
+        .unwrap()
+        .expect("found entry present")
+        .expect("found entry has data");
+    assert_eq!(hit.cnpj, "12345678000190");
+    assert_eq!(hit.razao_social, "Empresa Exemplo Ltda");
+    assert_eq!(hit.nome_fantasia.as_deref(), Some("Exemplo"));
+    assert_eq!(hit.cnae_fiscal, 5611201);
+    assert_eq!(hit.cnae_descricao, "Restaurantes");
+    assert_eq!(
+        hit.cnaes_secundarios,
+        vec![(5611202, "Serviços de alimentação".to_string())]
+    );
+
+    let cached_404 = store.read_cnpj_cache("00000000000191").await.unwrap();
+    assert!(
+        matches!(cached_404, Some(None)),
+        "cached 404 must read back as Some(None)"
+    );
+    assert!(store
+        .read_cnpj_cache("99999999000191")
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial]
+async fn postgres_store_semantics_exact_money_and_newest_first() {
+    let (_cluster, store) = setup().await;
+    store.upsert_accounts(&[account("acc-1")]).await.unwrap();
+
+    // Money is the exact NUMERIC(18, 2): cents add up without float drift and
+    // report totals keep their two decimal places.
+    let dime = transaction(
+        "tx-dime",
+        "manual",
+        "Padaria",
+        None,
+        Decimal::new(-10, 2),
+        Some("alimentacao"),
+        "manual",
+    );
+    let twenty = transaction(
+        "tx-twenty",
+        "manual",
+        "Padaria",
+        None,
+        Decimal::new(-20, 2),
+        Some("alimentacao"),
+        "manual",
+    );
+    let even = transaction(
+        "tx-even",
+        "manual",
+        "Feira",
+        None,
+        Decimal::new(-15000, 2),
+        Some("feira"),
+        "manual",
+    );
+    store
+        .upsert_transactions(&[dime, twenty, even])
+        .await
+        .unwrap();
+    let spend = store.monthly_spend(Some("2026-02")).await.unwrap();
+    let padaria = spend
+        .iter()
+        .find(|row| row.category_id == "alimentacao")
+        .expect("alimentacao spend row");
+    assert_eq!(padaria.expenses.to_string(), "0.30");
+    let feira = spend
+        .iter()
+        .find(|row| row.category_id == "feira")
+        .expect("feira spend row");
+    assert_eq!(feira.expenses.to_string(), "150.00");
+
+    // Listings by creation are newest first by the full timestamp, then by id.
+    let base = PlanScenarioRecord {
+        scenario_id: "scenario-a".to_string(),
+        name: "Cenário A".to_string(),
+        description: None,
+        status: "ativo".to_string(),
+        promoted_at: None,
+        metadata_json: json!({}),
+        actor_id: "actor".to_string(),
+        idempotency_key: "scenario-a-key".to_string(),
+        created_at: ts(3, 1, 9),
+        updated_at: ts(3, 1, 9),
+    };
+    let mut later_same_second = base.clone();
+    later_same_second.scenario_id = "scenario-b".to_string();
+    later_same_second.idempotency_key = "scenario-b-key".to_string();
+    later_same_second.created_at = ts(3, 1, 9) + chrono::Duration::milliseconds(250);
+    later_same_second.updated_at = later_same_second.created_at;
+    let mut tied = base.clone();
+    tied.scenario_id = "scenario-c".to_string();
+    tied.idempotency_key = "scenario-c-key".to_string();
+    store
+        .upsert_plan_scenarios(&[base, later_same_second, tied])
+        .await
+        .unwrap();
+    let listed = store.list_plan_scenarios(None).await.unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|row| row.scenario_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["scenario-b", "scenario-c", "scenario-a"]
+    );
 }

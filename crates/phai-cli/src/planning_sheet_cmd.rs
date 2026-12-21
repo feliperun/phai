@@ -137,7 +137,7 @@ fn sheets_client(config: &AppConfig) -> Result<HttpSheets> {
     )?;
     let service_account = config
         .service_account_path()
-        .context("a planilha de planejamento usa a service account do BigQuery")?;
+        .context("a planilha de planejamento usa a service account do Google Sheets")?;
     HttpSheets::new(service_account.to_path_buf(), sheet_id)
 }
 
@@ -518,7 +518,9 @@ mod tests {
                             .map(|c| match c {
                                 Cell::Empty => json!(""),
                                 Cell::Text(t) | Cell::Formula(t) => json!(t),
-                                Cell::Number(n) => serde_json::from_str(&n.to_string()).unwrap(),
+                                Cell::Number(n) => {
+                                    serde_json::from_str(&n.normalize().to_string()).unwrap()
+                                }
                             })
                             .collect()
                     })
@@ -533,10 +535,14 @@ mod tests {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
     }
 
-    async fn seeded_store() -> (tempfile::TempDir, AppConfig, Box<dyn FinanceStore>) {
-        let dir = tempfile::tempdir().unwrap();
+    async fn seeded_store() -> (
+        phai_core::test_support::postgres::PostgresCluster,
+        AppConfig,
+        Box<dyn FinanceStore>,
+    ) {
+        let cluster = phai_core::test_support::postgres::PostgresCluster::start().unwrap();
         let config = AppConfig {
-            local_db_path: Some(dir.path().join("test.db")),
+            database_url: Some(cluster.url().to_string()),
             actor_id: "test-actor".into(),
             ..AppConfig::default()
         };
@@ -601,7 +607,7 @@ mod tests {
             }])
             .await
             .unwrap();
-        (dir, config, store)
+        (cluster, config, store)
     }
 
     fn options() -> SyncOptions {

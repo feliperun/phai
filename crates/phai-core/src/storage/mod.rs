@@ -1,4 +1,5 @@
-use crate::config::{AppConfig, BackendKind};
+use crate::config::AppConfig;
+use crate::enrichment::types::CnpjInfo;
 use crate::models::{
     AccountRecord, AccountSnapshotRecord, AuditEvent, BudgetStatusRow, CardClosedTransactionRow,
     CardSummaryRow, CashflowRow, CategoryBudgetRecord, CategoryRecord, CheckingBalance,
@@ -16,8 +17,6 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use std::collections::BTreeSet;
 
-pub mod bigquery;
-pub mod local;
 pub mod postgres;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -379,22 +378,23 @@ pub trait FinanceStore {
     /// Used by the batch replication command to find candidates that may
     /// benefit from [`find_anatomy_donors`].
     async fn replicable_anatomy_candidates(&self, limit: usize) -> Result<Vec<TransactionRecord>>;
+
+    /// Read one `cnpj_cache` entry. `Ok(None)` is a miss (or stale entry);
+    /// `Ok(Some(None))` is a cached 404 and `Ok(Some(Some(info)))` a hit.
+    async fn read_cnpj_cache(&self, _cnpj: &str) -> Result<Option<Option<CnpjInfo>>> {
+        Err(anyhow!("cnpj_cache exige Postgres"))
+    }
+
+    /// Write one `cnpj_cache` entry, including a cached 404 (`None`).
+    async fn write_cnpj_cache(&self, _cnpj: &str, _info: Option<&CnpjInfo>) -> Result<()> {
+        Err(anyhow!("cnpj_cache exige Postgres"))
+    }
 }
 
 pub async fn open_store(config: &AppConfig) -> Result<Box<dyn FinanceStore>> {
-    match config.effective_backend() {
-        BackendKind::Bigquery => Ok(Box::new(
-            bigquery::BigQueryStore::new(config.clone()).await?,
-        )),
-        BackendKind::Local => Ok(Box::new(local::LocalStore::new(config.clone())?)),
-        BackendKind::Postgres => {
-            let url = config
-                .effective_database_url()
-                .context("database_url não configurado para backend postgres")?;
-            let masked = crate::config::mask_database_url(&url);
-            let store = postgres::PostgresStore::new(&url)
-                .with_context(|| format!("Falha ao abrir store Postgres em {masked}"))?;
-            Ok(Box::new(store))
-        }
-    }
+    let url = config.require_database_url()?;
+    let masked = crate::config::mask_database_url(&url);
+    let store = postgres::PostgresStore::new(&url)
+        .with_context(|| format!("Falha ao abrir store Postgres em {masked}"))?;
+    Ok(Box::new(store))
 }

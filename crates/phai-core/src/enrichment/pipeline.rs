@@ -35,7 +35,6 @@ use chrono::{Datelike, Timelike};
 use moka::future::Cache;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::time::Duration;
 
 const MOKA_CAPACITY: u64 = 50_000;
@@ -49,13 +48,11 @@ const TEMPORAL_CONTEXT_LIMIT: usize = 8;
 const FEW_SHOT_SOURCES: [&str; 2] = ["manual", "enriched:user"];
 
 /// Enrichment pipeline. Owns the moka L1 cache so it is shared across
-/// `run_one` calls within a single CLI invocation. The L2 SQLite cache
-/// lives at `sqlite_path` when available; `None` means BigQuery-only mode
-/// where L2 is skipped and only L1 moka + BrasilAPI are used.
+/// `run_one` calls within a single CLI invocation. The L2 cache lives in
+/// the Postgres `cnpj_cache` table.
 pub struct EnrichmentPipeline {
     pub(crate) http: reqwest::Client,
     pub(crate) moka_cache: Cache<String, Option<CnpjInfo>>,
-    pub(crate) sqlite_path: Option<PathBuf>,
     pub(crate) provider: LlmProvider,
 }
 
@@ -70,7 +67,7 @@ impl EnrichmentPipeline {
 
     /// Construct with an explicit provider (used by tests and CLI
     /// overrides).
-    pub fn with_provider(config: &AppConfig, provider: LlmProvider) -> Result<Self> {
+    pub fn with_provider(_config: &AppConfig, provider: LlmProvider) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
             .build()
@@ -80,12 +77,9 @@ impl EnrichmentPipeline {
             .time_to_live(Duration::from_secs(MOKA_TTL_SECS))
             .time_to_idle(Duration::from_secs(MOKA_TTI_SECS))
             .build();
-        // L2 SQLite cache is optional: absent in BigQuery-only setups.
-        let sqlite_path = config.local_db_path.clone();
         Ok(Self {
             http,
             moka_cache,
-            sqlite_path,
             provider,
         })
     }
@@ -179,22 +173,13 @@ impl EnrichmentPipeline {
         // 1. CNPJ extraction + lookup.
         let cnpj_extracted = extract_cnpj(&tx.metadata_json);
         let cnpj_info = match &cnpj_extracted {
-            Some(cnpj) => {
-                match lookup_cnpj(
-                    &self.http,
-                    &self.moka_cache,
-                    self.sqlite_path.as_deref(),
-                    cnpj,
-                )
-                .await
-                {
-                    Ok(info) => info,
-                    Err(err) => {
-                        eprintln!("aviso: cnpj lookup falhou ({err:#}); seguindo sem cnpj");
-                        None
-                    }
+            Some(cnpj) => match lookup_cnpj(&self.http, &self.moka_cache, store, cnpj).await {
+                Ok(info) => info,
+                Err(err) => {
+                    eprintln!("aviso: cnpj lookup falhou ({err:#}); seguindo sem cnpj");
+                    None
                 }
-            }
+            },
             None => None,
         };
 
@@ -870,13 +855,16 @@ mod tests {
                 .push(transaction_id.to_string());
             Ok(())
         }
+        async fn read_cnpj_cache(&self, _cnpj: &str) -> Result<Option<Option<CnpjInfo>>> {
+            Ok(None)
+        }
+        async fn write_cnpj_cache(&self, _cnpj: &str, _info: Option<&CnpjInfo>) -> Result<()> {
+            Ok(())
+        }
     }
 
-    fn build_pipeline(tmpdir: &tempfile::TempDir) -> EnrichmentPipeline {
-        let config = AppConfig {
-            local_db_path: Some(tmpdir.path().join("test.db")),
-            ..AppConfig::default()
-        };
+    fn build_pipeline() -> EnrichmentPipeline {
+        let config = AppConfig::default();
         // Use a fake Ollama provider — these tests never call enrich(),
         // they exercise gather_signals + build_prompt_from_signals only.
         let provider = LlmProvider::Ollama {
@@ -963,8 +951,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_pipeline_gather_signals_cpf_no_cnpj_lookup() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pipeline = build_pipeline(&tmp);
+        let pipeline = build_pipeline();
         let store = MockStore::default();
         let tx = cpf_tx();
         let signals = pipeline.gather_signals(&tx, &store).await;
@@ -978,8 +965,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_pipeline_gather_signals_temporal_context_loaded() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pipeline = build_pipeline(&tmp);
+        let pipeline = build_pipeline();
         let store = MockStore {
             on_date: vec![
                 ContextTx {
@@ -1005,8 +991,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_pipeline_gather_signals_pluggy_hint_applied() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pipeline = build_pipeline(&tmp);
+        let pipeline = build_pipeline();
         let store = MockStore::default();
         let tx = cnpj_tx();
         let signals = pipeline.gather_signals(&tx, &store).await;
@@ -1017,8 +1002,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_pipeline_few_shot_filters_to_user_curated() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pipeline = build_pipeline(&tmp);
+        let pipeline = build_pipeline();
         let store = MockStore {
             similar: vec![
                 // Manual: included
@@ -1121,8 +1105,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_retroactive_matches_threshold_respected() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pipeline = build_pipeline(&tmp);
+        let pipeline = build_pipeline();
         let store = MockStore {
             similar: vec![
                 tx_record("near", "Sapiens Parque Loja", -1000, "unclassified"),
@@ -1153,8 +1136,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_retroactive_matches_uses_prefix_prefilter_for_typos() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pipeline = build_pipeline(&tmp);
+        let pipeline = build_pipeline();
         let mut similar_by_keyword = BTreeMap::new();
         similar_by_keyword.insert("sapiens".to_string(), vec![]);
         similar_by_keyword.insert(
