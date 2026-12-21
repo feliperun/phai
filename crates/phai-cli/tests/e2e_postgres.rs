@@ -177,7 +177,6 @@ fn seed_fixture_sync(root: &Path, config_dir: &Path, data_dir: &Path) {
 
 fn run_backend(
     root: &Path,
-    backend: &str,
     database_url: Option<&str>,
     month0: &str,
     month1: &str,
@@ -190,8 +189,6 @@ fn run_backend(
     run_ok(&config_dir, &data_dir, |cmd| {
         cmd.arg("auth")
             .arg("setup")
-            .arg("--backend")
-            .arg(backend)
             .arg("--actor-id")
             .arg("test-actor");
         if let Some(url) = database_url {
@@ -945,7 +942,6 @@ fn e2e_postgres_sequence_prints_created_values() {
 
     let outputs = run_backend(
         &temp.path().join("postgres"),
-        "postgres",
         Some(cluster.url()),
         &month0,
         &month1,

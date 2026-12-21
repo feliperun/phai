@@ -20,7 +20,7 @@ use phai_core::splits::{
     build_split_records, parse_split_payload, validate_split_payload, SplitPayload, SplitPreview,
 };
 use phai_core::storage::{open_store, FinanceStore, TransactionAnatomyPatch};
-use phai_core::{AppConfig, BackendKind, ConfigPaths};
+use phai_core::{AppConfig, ConfigPaths};
 use rust_decimal::Decimal;
 use self_cmd::SelfCommand;
 use serde::Serialize;
@@ -247,14 +247,9 @@ struct InviteCreateArgs {
 
 #[derive(Args)]
 struct AuthSetupArgs {
-    #[arg(long, value_enum)]
-    backend: BackendArg,
     #[arg(long)]
     actor_id: String,
-    #[arg(long)]
-    project_id: Option<String>,
-    #[arg(long)]
-    dataset_id: Option<String>,
+    /// Optional Google service account JSON for the planning sheet.
     #[arg(long)]
     service_account_path: Option<PathBuf>,
     /// Postgres connection URL (password is masked in all output).
@@ -429,11 +424,11 @@ enum ReportCommand {
     )]
     SplitCandidates(SplitCandidatesArgs),
     #[command(
-        about = "historical prices for a specific item across receipts (BigQuery only)",
-        long_about = "Searches receipt line-item data (BigQuery backend only) for a specific \
-                      product name and returns the price history across all matching purchases. \
-                      Useful for tracking price inflation on frequently bought items. \
-                      Pass --raw for JSON output instead of a formatted table."
+        about = "historical prices for a specific item across receipts",
+        long_about = "Searches receipt line-item data for a specific product name and returns \
+                      the price history across all matching purchases. Useful for tracking \
+                      price inflation on frequently bought items. Pass --raw for JSON output \
+                      instead of a formatted table."
     )]
     ItemPrices(ItemPricesArgs),
     #[command(
@@ -2195,21 +2190,6 @@ impl CardsArgs {
     }
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum BackendArg {
-    Bigquery,
-    Postgres,
-}
-
-impl From<BackendArg> for BackendKind {
-    fn from(value: BackendArg) -> Self {
-        match value {
-            BackendArg::Bigquery => BackendKind::Bigquery,
-            BackendArg::Postgres => BackendKind::Postgres,
-        }
-    }
-}
-
 fn brl(value: Decimal) -> String {
     let sign = if value.is_sign_negative() { "-" } else { "+" };
     let rounded = format!("{:.2}", value.abs().round_dp(2)).replace('.', ",");
@@ -3059,13 +3039,6 @@ pub(crate) async fn load_config() -> Result<(ConfigPaths, AppConfig)> {
     Ok((paths, config))
 }
 
-fn ensure_bigquery_split_backend(config: &AppConfig) -> Result<()> {
-    if !matches!(config.effective_backend(), BackendKind::Bigquery) {
-        bail!("transaction split/detailing is supported only on the BigQuery backend");
-    }
-    Ok(())
-}
-
 async fn load_split_payload_preview(
     store: &dyn FinanceStore,
     transaction_id: &str,
@@ -3360,29 +3333,17 @@ async fn auth_setup(args: AuthSetupArgs) -> Result<()> {
     // Load from disk only so a runtime `PHAI_DATABASE_URL` is not persisted
     // into config.toml unless the user passed `--database-url` explicitly.
     let mut config = AppConfig::load_from_disk(&paths)?;
-    config.backend = args.backend.into();
     config.actor_id = args.actor_id;
-    config.project_id = args.project_id;
-    config.dataset_id = args.dataset_id;
     config.service_account_path = args.service_account_path;
-    config.database_url = match (&config.backend, args.database_url) {
-        // Explicit flag always wins.
-        (_, Some(url)) => Some(url),
-        // Postgres: keep whatever URL was already configured.
-        (phai_core::config::BackendKind::Postgres, None) => config.database_url.clone(),
-        // BigQuery does not use a database URL; drop any stale value.
-        (phai_core::config::BackendKind::Bigquery, None) => None,
-    };
+    config.database_url = args.database_url.or(config.database_url.clone());
     config.pluggy_start_date = args.pluggy_start_date.or(config.pluggy_start_date.clone());
+    config.require_database_url()?;
     config.save(&paths)?;
 
     println!("Configuração salva em {}", paths.config_file.display());
-    println!("backend: {:?}", config.backend);
     println!("actor_id: {}", config.actor_id);
-    if matches!(config.backend, BackendKind::Postgres) {
-        if let Some(url) = config.masked_database_url() {
-            println!("database_url: {url}");
-        }
+    if let Some(url) = config.masked_database_url() {
+        println!("database_url: {url}");
     }
     Ok(())
 }
@@ -3881,7 +3842,7 @@ async fn sync_pluggy_command(args: SyncPluggyArgs) -> Result<()> {
         .await;
         let summary = SyncSummaryOutput {
             actor_id: config.actor_id.clone(),
-            backend: format!("{:?}", config.effective_backend()).to_lowercase(),
+            backend: "postgres".to_string(),
             generated_at: Utc::now().to_rfc3339(),
             summary_status: pending_summary.summary_status,
             warnings: pending_summary.warnings,
@@ -3913,7 +3874,7 @@ async fn sync_pluggy_command(args: SyncPluggyArgs) -> Result<()> {
     println!("- transactions: {}", transactions.len());
     println!("- categories: {}", categories.len());
     println!("- actor: {}", config.actor_id);
-    println!("- backend: {:?}", config.effective_backend());
+    println!("- backend: postgres");
 
     // Name new installments from their already-named siblings before the
     // LLM enrichment below gets a chance to guess. Non-fatal, like enrichment.
@@ -6888,7 +6849,6 @@ async fn report_split_candidates(
     format: ReportOutputFormat,
 ) -> Result<()> {
     let (_, config) = load_config().await?;
-    ensure_bigquery_split_backend(&config)?;
     let store = open_store(&config).await?;
     run_migrations(store.as_ref(), &config).await?;
     let since = Utc::now()
@@ -6921,7 +6881,6 @@ async fn report_split_candidates(
 
 async fn report_item_prices(args: ItemPricesArgs, format: ReportOutputFormat) -> Result<()> {
     let (_, config) = load_config().await?;
-    ensure_bigquery_split_backend(&config)?;
     let store = open_store(&config).await?;
     run_migrations(store.as_ref(), &config).await?;
     let since = args
@@ -7062,7 +7021,7 @@ async fn report_data_health(args: DataHealthArgs, format: ReportOutputFormat) ->
 
     let output = DataHealthOutput {
         actor_id: config.actor_id.clone(),
-        backend: format!("{:?}", config.effective_backend()).to_lowercase(),
+        backend: "postgres".to_string(),
         generated_at: Utc::now().to_rfc3339(),
         window_start: window_start.format("%Y-%m-%d").to_string(),
         window_days: args.days,
@@ -8657,7 +8616,6 @@ async fn tx_set_context_by_desc(args: SetContextByDescArgs) -> Result<()> {
 
 async fn tx_split_preview(args: TxSplitPreviewArgs) -> Result<()> {
     let (_, config) = load_config().await?;
-    ensure_bigquery_split_backend(&config)?;
     let store = open_store(&config).await?;
     run_migrations(store.as_ref(), &config).await?;
     let (parent, _payload, preview) =
@@ -8694,7 +8652,6 @@ async fn tx_split_preview(args: TxSplitPreviewArgs) -> Result<()> {
 
 async fn tx_split_apply(args: TxSplitApplyArgs) -> Result<()> {
     let (_, config) = load_config().await?;
-    ensure_bigquery_split_backend(&config)?;
     let store = open_store(&config).await?;
     run_migrations(store.as_ref(), &config).await?;
     let (_parent, payload, preview) =
@@ -8738,7 +8695,6 @@ async fn tx_split_apply(args: TxSplitApplyArgs) -> Result<()> {
 
 async fn tx_split_show(args: TxSplitShowArgs) -> Result<()> {
     let (_, config) = load_config().await?;
-    ensure_bigquery_split_backend(&config)?;
     let store = open_store(&config).await?;
     run_migrations(store.as_ref(), &config).await?;
     let detail = store
@@ -8800,7 +8756,6 @@ async fn tx_split_show(args: TxSplitShowArgs) -> Result<()> {
 
 async fn tx_split_clear(args: TxSplitClearArgs) -> Result<()> {
     let (_, config) = load_config().await?;
-    ensure_bigquery_split_backend(&config)?;
     let store = open_store(&config).await?;
     run_migrations(store.as_ref(), &config).await?;
     let parent = store
@@ -10245,7 +10200,6 @@ mod tests {
     ) {
         let cluster = phai_core::test_support::postgres::PostgresCluster::start().unwrap();
         let config = phai_core::AppConfig {
-            backend: phai_core::BackendKind::Postgres,
             database_url: Some(cluster.url().to_string()),
             actor_id: "test-actor".to_string(),
             ..Default::default()

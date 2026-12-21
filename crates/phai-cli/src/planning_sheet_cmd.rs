@@ -137,7 +137,7 @@ fn sheets_client(config: &AppConfig) -> Result<HttpSheets> {
     )?;
     let service_account = config
         .service_account_path()
-        .context("a planilha de planejamento usa a service account do BigQuery")?;
+        .context("a planilha de planejamento usa a service account do Google Sheets")?;
     HttpSheets::new(service_account.to_path_buf(), sheet_id)
 }
 
@@ -542,7 +542,6 @@ mod tests {
     ) {
         let cluster = phai_core::test_support::postgres::PostgresCluster::start().unwrap();
         let config = AppConfig {
-            backend: phai_core::BackendKind::Postgres,
             database_url: Some(cluster.url().to_string()),
             actor_id: "test-actor".into(),
             ..AppConfig::default()

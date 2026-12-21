@@ -2097,7 +2097,6 @@ mod tests {
     ) {
         let cluster = phai_core::test_support::postgres::PostgresCluster::start().unwrap();
         let config = AppConfig {
-            backend: phai_core::BackendKind::Postgres,
             database_url: Some(cluster.url().to_string()),
             actor_id: "test-actor".into(),
             ..AppConfig::default()

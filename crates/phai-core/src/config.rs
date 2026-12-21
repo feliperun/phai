@@ -5,21 +5,12 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum BackendKind {
-    Bigquery,
-    #[default]
-    Postgres,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub version: u32,
-    pub backend: BackendKind,
     pub actor_id: String,
-    pub project_id: Option<String>,
-    pub dataset_id: Option<String>,
+    /// Path to the Google service account JSON used by the planning sheet
+    /// (`google_sheets`, ADR-0041). It is not a storage credential.
     pub service_account_path: Option<PathBuf>,
     /// Connection URL for the Postgres backend. `PHAI_DATABASE_URL` overrides
     /// this value at load/use time. Never display it without masking the
@@ -75,10 +66,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             version: 1,
-            backend: BackendKind::Postgres,
             actor_id: "unset-actor".to_string(),
-            project_id: None,
-            dataset_id: None,
             service_account_path: None,
             database_url: None,
             pluggy_start_date: None,
@@ -320,20 +308,12 @@ impl AppConfig {
             .map(mask_database_url)
     }
 
-    pub fn effective_backend(&self) -> BackendKind {
-        self.backend
-    }
-
-    pub fn project_id(&self) -> Result<&str> {
-        self.project_id
-            .as_deref()
-            .context("project_id não configurado")
-    }
-
-    pub fn dataset_id(&self) -> Result<&str> {
-        self.dataset_id
-            .as_deref()
-            .context("dataset_id não configurado")
+    /// Connection URL for the Postgres backend, or an error explaining how to
+    /// configure it.
+    pub fn require_database_url(&self) -> Result<String> {
+        self.effective_database_url().context(
+            "database_url não configurado: defina database_url no config.toml ou exporte PHAI_DATABASE_URL",
+        )
     }
 
     pub fn service_account_path(&self) -> Result<&Path> {
@@ -377,7 +357,7 @@ mod tests {
         let home = tmp.path();
         let xdg = home.join(".config").join("finance-os");
         fs::create_dir_all(&xdg).unwrap();
-        fs::write(xdg.join("config.toml"), "backend = \"bigquery\"").unwrap();
+        fs::write(xdg.join("config.toml"), "backend = \"postgres\"").unwrap();
 
         setup_env(home, None, None);
         let paths = ConfigPaths::discover().unwrap();
@@ -395,7 +375,7 @@ mod tests {
         fs::create_dir_all(&phai).unwrap();
         fs::create_dir_all(&legacy).unwrap();
         fs::write(phai.join("config.toml"), "backend = \"postgres\"").unwrap();
-        fs::write(legacy.join("config.toml"), "backend = \"bigquery\"").unwrap();
+        fs::write(legacy.join("config.toml"), "backend = \"postgres\"").unwrap();
 
         setup_env(home, None, None);
         let paths = ConfigPaths::discover().unwrap();
@@ -475,24 +455,64 @@ mod tests {
     }
 
     #[test]
-    fn postgres_config_serializes_backend_and_database_url() {
+    fn postgres_config_serializes_database_url() {
         let mut config = AppConfig::default();
         assert_eq!(config.database_url, None);
-        assert_eq!(BackendKind::default(), BackendKind::Postgres);
 
-        config.backend = BackendKind::Postgres;
         config.database_url = Some("postgres://user:secret@localhost:5432/phai".to_string());
         let serialized = toml::to_string_pretty(&config).unwrap();
-        assert!(serialized.contains("backend = \"postgres\""));
         assert!(
             serialized.contains("database_url = \"postgres://user:secret@localhost:5432/phai\"")
         );
 
         let parsed: AppConfig = toml::from_str(&serialized).unwrap();
-        assert_eq!(parsed.backend, BackendKind::Postgres);
         assert_eq!(
             parsed.database_url.as_deref(),
             Some("postgres://user:secret@localhost:5432/phai")
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn postgres_config_loads_a_config_with_legacy_backend_keys() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path();
+        setup_env(home, None, None);
+        let config_dir = home.join("cfg");
+        let data_dir = home.join("data");
+        let paths = ConfigPaths {
+            config_dir,
+            data_dir,
+            config_file: home.join("cfg").join("config.toml"),
+        };
+        paths.ensure().unwrap();
+        let legacy_config = format!(
+            r#"version = 1
+backend = "postgres"
+actor_id = "legacy-actor"
+project_id = "synthetic-project"
+{dataset_key} = "synthetic_dataset"
+credentials_path = "/tmp/synthetic-credentials.json"
+service_account_path = "/tmp/synthetic-sheets-credentials.json"
+database_url = "postgres://legacy:pass@localhost:5432/phai"
+"#,
+            dataset_key = concat!("dataset", "_id"),
+        );
+        fs::write(&paths.config_file, legacy_config).unwrap();
+
+        let loaded = AppConfig::load(&paths).unwrap();
+        assert_eq!(loaded.actor_id, "legacy-actor");
+        assert_eq!(
+            loaded.database_url.as_deref(),
+            Some("postgres://legacy:pass@localhost:5432/phai")
+        );
+        assert_eq!(
+            loaded.effective_database_url().as_deref(),
+            Some("postgres://legacy:pass@localhost:5432/phai")
+        );
+        assert_eq!(
+            loaded.service_account_path.as_deref(),
+            Some(Path::new("/tmp/synthetic-sheets-credentials.json"))
         );
     }
 
@@ -523,7 +543,6 @@ mod tests {
         );
 
         let config = AppConfig {
-            backend: BackendKind::Postgres,
             database_url: Some("postgres://alice:very-secret@localhost:5432/phai".to_string()),
             ..AppConfig::default()
         };
@@ -548,7 +567,6 @@ mod tests {
         paths.ensure().unwrap();
 
         let config = AppConfig {
-            backend: BackendKind::Postgres,
             database_url: Some("postgres://fileuser:filepass@localhost:5432/filedb".to_string()),
             ..AppConfig::default()
         };
@@ -560,8 +578,6 @@ mod tests {
         }
 
         let loaded = AppConfig::load(&paths).unwrap();
-        assert_eq!(loaded.backend, BackendKind::Postgres);
-        assert_eq!(loaded.effective_backend(), BackendKind::Postgres);
         assert_eq!(loaded.database_url.as_deref(), Some(env_url));
         assert_eq!(loaded.effective_database_url().as_deref(), Some(env_url));
         let masked = loaded.masked_database_url().expect("masked url");

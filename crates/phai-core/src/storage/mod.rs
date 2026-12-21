@@ -392,9 +392,7 @@ pub trait FinanceStore {
 }
 
 pub async fn open_store(config: &AppConfig) -> Result<Box<dyn FinanceStore>> {
-    let url = config
-        .effective_database_url()
-        .context("database_url não configurado para backend postgres")?;
+    let url = config.require_database_url()?;
     let masked = crate::config::mask_database_url(&url);
     let store = postgres::PostgresStore::new(&url)
         .with_context(|| format!("Falha ao abrir store Postgres em {masked}"))?;

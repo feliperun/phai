@@ -1,6 +1,6 @@
 use phai_core::storage::postgres::PostgresStore;
 use phai_core::test_support::postgres::PostgresCluster;
-use phai_core::{open_invite, seal_invite, AppConfig, BackendKind, Invite};
+use phai_core::{open_invite, seal_invite, AppConfig, Invite};
 
 #[test]
 fn invite_postgres_sealed_invite_round_trips_and_rejects_wrong_passphrase() {
@@ -20,7 +20,6 @@ async fn invite_postgres_member_role_reads_writes_and_cannot_ddl_or_create_role(
     let cluster = PostgresCluster::start().expect("start throwaway Postgres cluster");
     let store = PostgresStore::new(cluster.url()).expect("create PostgresStore");
     let config = AppConfig {
-        backend: BackendKind::Postgres,
         database_url: Some(cluster.url().to_string()),
         actor_id: "invite-postgres".to_string(),
         ..Default::default()

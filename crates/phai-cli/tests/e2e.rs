@@ -57,8 +57,6 @@ fn setup_postgres_auth_migrate(config_dir: &Path, data_dir: &Path) -> PostgresCl
         cargo_bin()
             .arg("auth")
             .arg("setup")
-            .arg("--backend")
-            .arg("postgres")
             .arg("--actor-id")
             .arg("test-actor")
             .arg("--database-url")

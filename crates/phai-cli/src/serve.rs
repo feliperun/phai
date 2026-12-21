@@ -26,7 +26,7 @@ use phai_core::models::{
 };
 use phai_core::scenario::{apply_scenario, parse_month};
 use phai_core::storage::{open_store, FinanceStore};
-use phai_core::{parse_installment_description, AppConfig, BackendKind, ConfigPaths};
+use phai_core::{parse_installment_description, AppConfig, ConfigPaths};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -138,31 +138,17 @@ struct BridgeIdentityResponse {
 }
 
 fn bridge_identity_response(config: &AppConfig) -> BridgeIdentityResponse {
-    let backend = config.effective_backend();
-    let (backend_label, material) = match backend {
-        BackendKind::Bigquery => (
-            "bigquery",
-            format!(
-                "bigquery:{}:{}",
-                config.project_id.as_deref().unwrap_or(""),
-                config.dataset_id.as_deref().unwrap_or("")
-            ),
-        ),
-        BackendKind::Postgres => (
-            "postgres",
-            format!(
-                "postgres:{}",
-                config
-                    .effective_database_url()
-                    .map(|url| phai_core::config::mask_database_url(&url))
-                    .unwrap_or_default()
-            ),
-        ),
-    };
+    let material = format!(
+        "postgres:{}",
+        config
+            .effective_database_url()
+            .map(|url| phai_core::config::mask_database_url(&url))
+            .unwrap_or_default()
+    );
     let digest = Sha256::digest(material.as_bytes());
     BridgeIdentityResponse {
-        identity: format!("{backend_label}:{digest:x}"),
-        backend: backend_label.to_string(),
+        identity: format!("postgres:{digest:x}"),
+        backend: "postgres".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
     }
 }
@@ -2335,8 +2321,6 @@ struct BridgeState {
 struct ActivationStatus {
     activated: bool,
     label: Option<String>,
-    project_id: Option<String>,
-    dataset_id: Option<String>,
     /// Whether the Pluggy "sync" button is available (a pluggy config is set).
     sync_available: bool,
 }
@@ -2469,8 +2453,8 @@ where
 }
 
 /// Log an internal failure server-side and return a generic 500. The error
-/// itself (anyhow context chains leak the DB path, BigQuery project/dataset and
-/// raw driver text) must never reach the client.
+/// itself (anyhow context chains leak the DB path and raw driver text) must
+/// never reach the client.
 fn internal_error(e: impl std::fmt::Display) -> axum::response::Response {
     eprintln!("[phai serve] erro interno: {e}");
     error_response(StatusCode::INTERNAL_SERVER_ERROR, "erro interno")
@@ -2805,8 +2789,6 @@ async fn post_activate(
     *state.activation.write().await = ActivationStatus {
         activated: true,
         label: Some(invite.label.clone()),
-        project_id: config.project_id.clone(),
-        dataset_id: config.dataset_id.clone(),
         sync_available: config.pluggy_config_path.is_some(),
     };
 
@@ -2819,9 +2801,6 @@ fn persist_activation(paths: &ConfigPaths, invite: &phai_core::Invite) -> Result
     paths.ensure()?;
 
     let mut config = AppConfig::load(paths).unwrap_or_default();
-    config.backend = BackendKind::Postgres;
-    config.project_id = None;
-    config.dataset_id = None;
     config.database_url = Some(invite.database_url.clone());
     config.actor_id = invite.actor_id.clone();
     config.save(paths)?;
@@ -4016,13 +3995,11 @@ pub async fn run(port: u16) -> Result<()> {
     let activation = Arc::new(RwLock::new(ActivationStatus {
         activated: paths.config_file.exists(),
         label: None,
-        project_id: config.project_id.clone(),
-        dataset_id: config.dataset_id.clone(),
         sync_available: config.pluggy_config_path.is_some(),
     }));
 
     // The store actor watches this for config changes. `/api/activate` sends a
-    // new (BigQuery) config here, and the actor restarts against it in place.
+    // new config here, and the actor restarts against it in place.
     let (config_tx, config_rx) = watch::channel(config.clone());
     let config_tx = Arc::new(config_tx);
 
@@ -4656,15 +4633,11 @@ mod tests {
 
         let config = persist_activation(&paths, &invite).unwrap();
 
-        assert!(matches!(config.backend, BackendKind::Postgres));
         assert_eq!(config.database_url.as_deref(), Some(url));
         assert_eq!(config.actor_id, "esposa");
-        assert_eq!(config.project_id, None);
-        assert_eq!(config.dataset_id, None);
 
-        // Config is reloadable and stays Postgres on the next boot.
+        // Config is reloadable on the next boot.
         let reloaded = AppConfig::load(&paths).unwrap();
-        assert!(matches!(reloaded.backend, BackendKind::Postgres));
         assert_eq!(reloaded.database_url.as_deref(), Some(url));
         assert_eq!(reloaded.actor_id, "esposa");
 
@@ -5480,7 +5453,6 @@ mod tests {
     ) {
         let cluster = phai_core::test_support::postgres::PostgresCluster::start().unwrap();
         let config = AppConfig {
-            backend: BackendKind::Postgres,
             database_url: Some(cluster.url().to_string()),
             actor_id: "test-actor".into(),
             ..AppConfig::default()
@@ -6258,8 +6230,6 @@ mod tests {
             activation: Arc::new(RwLock::new(ActivationStatus {
                 activated: false,
                 label: None,
-                project_id: None,
-                dataset_id: None,
                 sync_available: false,
             })),
             update_status: Arc::new(RwLock::new(UpdateStatus::new())),
