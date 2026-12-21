@@ -1598,8 +1598,8 @@ mod tests {
         // propagate). Without `#[serial]` this race-conditions against
         // other tests that touch the same env vars.
         clear_llm_env();
-        // local_db_path also None — even if LLM env did slip through,
-        // `with_provider` would still fail downstream. Belt and braces.
+        // The config has no configured storage either, so even if an LLM env
+        // var slipped through, there is nothing to reach. Belt and braces.
         let config = AppConfig::default();
         let store = NoopStore::default();
         let ids = vec!["tx-a".to_string(), "tx-b".to_string(), "tx-c".to_string()];

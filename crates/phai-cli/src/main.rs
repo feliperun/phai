@@ -10295,21 +10295,31 @@ mod tests {
         }
     }
 
+    /// Build a fresh migrated PostgresStore on a throwaway cluster.
+    async fn postgres_store() -> (
+        phai_core::test_support::postgres::PostgresCluster,
+        phai_core::AppConfig,
+        phai_core::storage::postgres::PostgresStore,
+    ) {
+        let cluster = phai_core::test_support::postgres::PostgresCluster::start().unwrap();
+        let config = phai_core::AppConfig {
+            backend: phai_core::BackendKind::Postgres,
+            database_url: Some(cluster.url().to_string()),
+            actor_id: "test-actor".to_string(),
+            ..Default::default()
+        };
+        let store = phai_core::storage::postgres::PostgresStore::new(cluster.url()).unwrap();
+        phai_core::migrations::run_migrations(&store, &config)
+            .await
+            .unwrap();
+        (cluster, config, store)
+    }
+
     // ── Review save flow tests (headless) ─────────────────────────
 
     #[tokio::test]
     async fn local_sqlite_save_upserts_and_updates_row() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("test.db");
-        let config = phai_core::AppConfig {
-            local_db_path: Some(db_path.clone()),
-            ..Default::default()
-        };
-
-        let store = phai_core::storage::local::LocalStore::new(config.clone()).unwrap();
-        phai_core::migrations::run_migrations(&store, &config)
-            .await
-            .unwrap();
+        let (_cluster, _config, store) = postgres_store().await;
 
         let tx = sample_review_row("alimentacao:mercado");
         store
@@ -10349,16 +10359,7 @@ mod tests {
     /// `/api/events` flush lands here via `apply_human_review`.
     #[tokio::test]
     async fn human_review_persists_description_merchant_purpose() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("test.db");
-        let config = phai_core::AppConfig {
-            local_db_path: Some(db_path.clone()),
-            ..Default::default()
-        };
-        let store = phai_core::storage::local::LocalStore::new(config.clone()).unwrap();
-        phai_core::migrations::run_migrations(&store, &config)
-            .await
-            .unwrap();
+        let (_cluster, config, store) = postgres_store().await;
 
         let tx = sample_review_row("alimentacao:mercado");
         store
@@ -10395,17 +10396,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_transactions_keeps_pluggy_amount_and_copies_manual_fields() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("test.db");
-        let config = phai_core::AppConfig {
-            local_db_path: Some(db_path.clone()),
-            actor_id: "test-actor".to_string(),
-            ..Default::default()
-        };
-        let store = phai_core::storage::local::LocalStore::new(config.clone()).unwrap();
-        phai_core::migrations::run_migrations(&store, &config)
-            .await
-            .unwrap();
+        let (_cluster, config, store) = postgres_store().await;
 
         let mut manual = sample_review_row("eletronicos:reparo");
         manual.transaction_id = "manual_watch_fix".to_string();
@@ -10484,16 +10475,7 @@ mod tests {
 
     #[tokio::test]
     async fn merge_transactions_rejects_amount_diff_above_tolerance() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("test.db");
-        let config = phai_core::AppConfig {
-            local_db_path: Some(db_path.clone()),
-            ..Default::default()
-        };
-        let store = phai_core::storage::local::LocalStore::new(config.clone()).unwrap();
-        phai_core::migrations::run_migrations(&store, &config)
-            .await
-            .unwrap();
+        let (_cluster, config, store) = postgres_store().await;
 
         let mut manual = sample_review_row("eletronicos:reparo");
         manual.transaction_id = "manual-watch".to_string();
@@ -10535,34 +10517,15 @@ mod tests {
             .is_some());
     }
 
-    // ── E2E: Consistency between Local (SQLite) and Remote (BigQuery) ──
-    // Simulates the full TUI save pipeline with two SQLite DBs playing the
-    // roles of local cache and remote BigQuery.
+    // ── E2E: Consistency between local and remote stores ──
+    // Simulates the full TUI save pipeline with two independent Postgres
+    // clusters playing the roles of local cache and remote store.
 
     #[tokio::test]
     async fn e2e_local_save_replicates_to_remote() {
-        // Setup: two independent SQLite DBs
-        let tmp = tempfile::tempdir().unwrap();
-        let local_path = tmp.path().join("local.db");
-        let remote_path = tmp.path().join("remote.db");
-
-        let local_cfg = phai_core::AppConfig {
-            local_db_path: Some(local_path.clone()),
-            ..Default::default()
-        };
-        let local = phai_core::storage::local::LocalStore::new(local_cfg.clone()).unwrap();
-        phai_core::migrations::run_migrations(&local, &local_cfg)
-            .await
-            .unwrap();
-
-        let remote_cfg = phai_core::AppConfig {
-            local_db_path: Some(remote_path.clone()),
-            ..Default::default()
-        };
-        let remote = phai_core::storage::local::LocalStore::new(remote_cfg.clone()).unwrap();
-        phai_core::migrations::run_migrations(&remote, &remote_cfg)
-            .await
-            .unwrap();
+        // Setup: two independent Postgres clusters
+        let (_local_cluster, local_cfg, local) = postgres_store().await;
+        let (_remote_cluster, remote_cfg, remote) = postgres_store().await;
 
         // Seed both with the same initial transaction
         let tx = sample_review_row("outros:geral");
@@ -10631,24 +10594,8 @@ mod tests {
 
     #[tokio::test]
     async fn e2e_bulk_save_consistency() {
-        let tmp = tempfile::tempdir().unwrap();
-        let local_path = tmp.path().join("local.db");
-        let remote_path = tmp.path().join("remote.db");
-
-        let mut cfg = phai_core::AppConfig {
-            local_db_path: Some(local_path.clone()),
-            ..Default::default()
-        };
-        let local = phai_core::storage::local::LocalStore::new(cfg.clone()).unwrap();
-        phai_core::migrations::run_migrations(&local, &cfg)
-            .await
-            .unwrap();
-
-        cfg.local_db_path = Some(remote_path.clone());
-        let remote = phai_core::storage::local::LocalStore::new(cfg.clone()).unwrap();
-        phai_core::migrations::run_migrations(&remote, &cfg)
-            .await
-            .unwrap();
+        let (_local_cluster, cfg, local) = postgres_store().await;
+        let (_remote_cluster, remote_cfg, remote) = postgres_store().await;
 
         // Create 5 transactions with the same raw_description (bulk scenario)
         let mut txs = Vec::new();
@@ -10677,7 +10624,7 @@ mod tests {
 
         // Replicate to remote
         for tx in &txs {
-            apply_human_review(&remote, &cfg, &tx.transaction_id, patch.clone())
+            apply_human_review(&remote, &remote_cfg, &tx.transaction_id, patch.clone())
                 .await
                 .unwrap();
         }

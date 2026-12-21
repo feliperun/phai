@@ -872,11 +872,8 @@ mod tests {
         }
     }
 
-    fn build_pipeline(tmpdir: &tempfile::TempDir) -> EnrichmentPipeline {
-        let config = AppConfig {
-            local_db_path: Some(tmpdir.path().join("test.db")),
-            ..AppConfig::default()
-        };
+    fn build_pipeline() -> EnrichmentPipeline {
+        let config = AppConfig::default();
         // Use a fake Ollama provider — these tests never call enrich(),
         // they exercise gather_signals + build_prompt_from_signals only.
         let provider = LlmProvider::Ollama {
@@ -963,8 +960,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_pipeline_gather_signals_cpf_no_cnpj_lookup() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pipeline = build_pipeline(&tmp);
+        let pipeline = build_pipeline();
         let store = MockStore::default();
         let tx = cpf_tx();
         let signals = pipeline.gather_signals(&tx, &store).await;
@@ -978,8 +974,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_pipeline_gather_signals_temporal_context_loaded() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pipeline = build_pipeline(&tmp);
+        let pipeline = build_pipeline();
         let store = MockStore {
             on_date: vec![
                 ContextTx {
@@ -1005,8 +1000,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_pipeline_gather_signals_pluggy_hint_applied() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pipeline = build_pipeline(&tmp);
+        let pipeline = build_pipeline();
         let store = MockStore::default();
         let tx = cnpj_tx();
         let signals = pipeline.gather_signals(&tx, &store).await;
@@ -1017,8 +1011,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_pipeline_few_shot_filters_to_user_curated() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pipeline = build_pipeline(&tmp);
+        let pipeline = build_pipeline();
         let store = MockStore {
             similar: vec![
                 // Manual: included
@@ -1121,8 +1114,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_retroactive_matches_threshold_respected() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pipeline = build_pipeline(&tmp);
+        let pipeline = build_pipeline();
         let store = MockStore {
             similar: vec![
                 tx_record("near", "Sapiens Parque Loja", -1000, "unclassified"),
@@ -1153,8 +1145,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_retroactive_matches_uses_prefix_prefilter_for_typos() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pipeline = build_pipeline(&tmp);
+        let pipeline = build_pipeline();
         let mut similar_by_keyword = BTreeMap::new();
         similar_by_keyword.insert("sapiens".to_string(), vec![]);
         similar_by_keyword.insert(

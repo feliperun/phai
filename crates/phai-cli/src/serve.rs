@@ -5511,18 +5511,23 @@ mod tests {
         assert!(parse_month("2026-09-01").is_none());
     }
 
-    // ── Behavioral: ApplyHumanReview against a real SQLite store ────────────
+    // ── Behavioral: ApplyHumanReview against a real Postgres store ──────────
 
-    async fn temp_store() -> (tempfile::TempDir, AppConfig, Box<dyn FinanceStore>) {
-        let dir = tempfile::tempdir().unwrap();
+    async fn temp_store() -> (
+        phai_core::test_support::postgres::PostgresCluster,
+        AppConfig,
+        Box<dyn FinanceStore>,
+    ) {
+        let cluster = phai_core::test_support::postgres::PostgresCluster::start().unwrap();
         let config = AppConfig {
-            local_db_path: Some(dir.path().join("test.db")),
+            backend: BackendKind::Postgres,
+            database_url: Some(cluster.url().to_string()),
             actor_id: "test-actor".into(),
             ..AppConfig::default()
         };
         let store = open_store(&config).await.unwrap();
         run_migrations(store.as_ref(), &config).await.unwrap();
-        (dir, config, store)
+        (cluster, config, store)
     }
 
     fn dedup_sample_forecast() -> ForecastRecord {
