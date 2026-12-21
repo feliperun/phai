@@ -23,7 +23,7 @@ One word, three parts:
 - **fi** — *finanças*. Household money: real expenses, real income, real life.
 - **ai** — intelligence. An agent that reads, organizes, and anticipates.
 
-phai is a deterministic layer that puts an LLM **on rails**: **rules first, AI second.** It connects to [Pluggy](https://pluggy.ai) (Brazilian open-finance aggregator), normalizes everything into SQLite (local), BigQuery (production), or Postgres (target backend), and turns your bank feed into a **queryable, scriptable, reportable** finance database. It is not a dashboard and not a "5 tips to save money" app — it informs, it doesn't cheer.
+phai is a deterministic layer that puts an LLM **on rails**: **rules first, AI second.** It connects to [Pluggy](https://pluggy.ai) (Brazilian open-finance aggregator), normalizes everything into its Postgres database — the single persistence — and turns your bank feed into a **queryable, scriptable, reportable** finance database. The primary runs on the household server's PostgreSQL 17 cluster, and a one-way push keeps an off-site copy on Neon ([runbook](docs/runbooks/neon-failover.md)). It is not a dashboard and not a "5 tips to save money" app — it informs, it doesn't cheer.
 
 ```text
 $ phai report daily-pulse
@@ -64,22 +64,23 @@ After install, the binary self-updates: it checks GitHub Releases at most **once
 ### Activate on another machine (no terminal) — ADR-0034
 
 To put phai on a household member's Mac so they can read, recategorize and
-simulate against the **shared BigQuery dataset** — without ever touching the
-terminal, GCP, or Pluggy:
+simulate against the **shared Postgres database** — without ever touching the
+terminal, database credentials, or Pluggy:
 
-1. **Owner — mint an invite** (one terminal command, on a machine that already
-   has BigQuery configured). Use a *dedicated* service account scoped to
-   **BigQuery Data Editor + Job User** so the invitee can't migrate or drop:
+1. **Owner — mint an invite** (one terminal command, on a machine with the
+   household database URL). The invite carries the Postgres URL for the member
+   role; the member role can read and write application tables but cannot
+   change the schema or manage roles:
 
    ```bash
    phai invite create \
-     --service-account-path ./phai-family.json \
+     --database-url "$PHAI_DATABASE_URL" \
      --actor-id esposa --label "MacBook da Esposa"
    # prompts for a passphrase → prints a PHAI1E-… key
    ```
 
-   Save the key to a file and send it plus the passphrase over **separate**
-   channels (the key is a credential).
+   The password is masked in every output. Save the key to a file and send it
+   plus the passphrase over **separate** channels (the key is a credential).
 
 2. **Family member — graphical install.** Double-click **`Instalar Phai.command`**
    (or run `curl -fsSL …/install.sh | bash -s -- --app`). It installs phai, starts
@@ -91,11 +92,12 @@ terminal, GCP, or Pluggy:
    > [docs/notarization.md](docs/notarization.md).
 
 3. **Activate in the browser.** Attach the key file, type the passphrase, click
-   *Ativar*. phai connects to the shared dataset and the dashboard loads. Done —
-   the invitee never syncs and never sees a terminal again.
+   *Ativar*. phai swaps its store to the shared Postgres database at runtime and
+   the dashboard loads. Done — the invitee never syncs and never sees a terminal
+   again.
 
-The encrypted invite embeds the service-account key (Argon2id + XChaCha20-Poly1305);
-nothing leaves the machine except its own database traffic.
+The encrypted invite embeds the Postgres URL and actor id (Argon2id +
+XChaCha20-Poly1305); nothing leaves the machine except its own database traffic.
 
 ## Quickstart
 
@@ -103,8 +105,8 @@ nothing leaves the machine except its own database traffic.
 # Install
 curl -fsSL https://raw.githubusercontent.com/phai-run/phai/main/install.sh | bash
 
-# Initialize the local SQLite backend
-phai auth setup --backend local --actor-id $USER
+# Configure the Postgres database (or export PHAI_DATABASE_URL)
+phai auth setup --actor-id $USER --database-url "$PHAI_DATABASE_URL"
 phai admin migrate
 
 # Sync from Pluggy
@@ -121,7 +123,7 @@ phai report card-summary
 phai serve
 ```
 
-See [Postgres setup](#postgres-setup) for the target backend or [BigQuery setup](#bigquery-setup) for the existing multi-device backend.
+See [Postgres setup](#postgres-setup) for the database setup and the off-site copy.
 
 ## The web app
 
@@ -151,7 +153,7 @@ Everything runs client-side on [LiveStore](https://livestore.dev) seeded from th
 ## Why phai
 
 - 🏦 **Pluggy sync** — Brazilian open-finance aggregator, automatic pagination, idempotent imports, account snapshots for balance history.
-- 🗃 **Three backends** — SQLite for local/dev (zero setup), BigQuery for production (multi-device), and Postgres as the target end state ([ADR-0042](docs/adr/0042-postgres-storage-backend.md)).
+- 🗃 **One persistence** — Postgres 17 on the household server, with a one-way push keeping an off-site copy on Neon ([ADR-0043](docs/adr/0043-postgres-only-persistence.md), [failover runbook](docs/runbooks/neon-failover.md)).
 - 📐 **Rules first, AI second** — classification comes from deterministic rules and effective overrides. The LLM reads and proposes; it never silently decides.
 - 🔌 **LLM-neutral** — a single wrapper script exposes phai to [OpenClaw](https://openclaw.io), Claude, or any agent framework that exec's commands. No model lock-in.
 - 📊 **Reports built for humans** — readable in 80 columns, grouped by category, `--raw` for agents that want JSON.
@@ -250,49 +252,30 @@ phai tx merge --from manual_tx_id --into pluggy_tx_id --max-amount-diff 0.01
 
 ## Postgres setup
 
-Postgres is the target end state ([ADR-0042](docs/adr/0042-postgres-storage-backend.md)):
+Postgres is the only persistence ([ADR-0043](docs/adr/0043-postgres-only-persistence.md)):
 the primary database runs on the household server's PostgreSQL 17 cluster behind the
-tailnet, with a one-way push to Neon for the off-site copy. During the transition SQLite
-and BigQuery still work.
+tailnet, with a one-way push to Neon for the off-site copy. See the
+[Neon failover runbook](docs/runbooks/neon-failover.md) for the push, dumps and failover.
 
 ```bash
-phai auth setup --backend postgres --actor-id "$USER" \
-  --database-url "$PHAI_DATABASE_URL"
+phai auth setup --actor-id "$USER" --database-url "$PHAI_DATABASE_URL"
 phai admin migrate
 ```
 
-`PHAI_DATABASE_URL` overrides the `database_url` stored in `config.toml`. A URL with
-`sslmode=require` (as Neon's) connects through TLS (rustls + `webpki-roots`); a URL without
-it connects in plain text. The password is masked wherever the URL is printed, logged or
-included in an error message. Migrations live in `schema/postgres/` with the same numeric
-prefixes as `schema/sqlite/`.
-
-## BigQuery setup
-
-```bash
-# 1. Create a GCP project + dataset (e.g. phai).
-# 2. Create a service account with BigQuery Data Editor + Job User roles.
-# 3. Download the JSON key.
-
-phai auth setup \
-  --backend bigquery \
-  --actor-id $USER \
-  --project-id your-gcp-project \
-  --dataset-id phai \
-  --service-account-path /path/to/service-account.json
-
-phai admin migrate
-```
+`PHAI_DATABASE_URL` overrides the `database_url` stored in `config.toml`. A command run
+without a database URL says how to set it. A URL with `sslmode=require` (as Neon's)
+connects through TLS (rustls + `webpki-roots`); a URL without it connects in plain text.
+The password is masked wherever the URL is printed, logged or included in an error
+message. Migrations live in `schema/postgres/` only.
 
 ## Configuration
 
 | Variable | Description |
 |---|---|
 | `FINANCE_OS_CONFIG_DIR` | Config directory. Default: `~/Library/Application Support/finance-os` (macOS) or `~/.config/finance-os` (Linux). |
-| `FINANCE_OS_DATA_DIR` | Data directory (holds `finance-os.db` and `update-state.json`). Same defaults as above. |
+| `FINANCE_OS_DATA_DIR` | Data directory (holds `update-state.json`). Same defaults as above. |
 | `FINANCE_OS_NO_AUTO_UPDATE` | Set to `1` to disable automatic update checks. |
-| `PHAI_BQ_MAX_BYTES_BILLED` | BigQuery cost guard: max bytes a single query may bill before BigQuery refuses to run it. Default `21474836480` (20 GiB). A non-numeric or non-positive value is ignored in favor of the default. Legacy alias: `FINANCE_OS_BQ_MAX_BYTES_BILLED`. |
-| `PHAI_DATABASE_URL` | Postgres connection URL; overrides `database_url` from `phai auth setup --database-url` / `config.toml`. Use `sslmode=require` for TLS (e.g. Neon). The password is masked in output, logs, and errors. |
+| `PHAI_DATABASE_URL` | Postgres connection URL; overrides `database_url` from `phai auth setup --database-url` / `config.toml`. Required to run commands against the store when `database_url` is unset. Use `sslmode=require` for TLS (e.g. Neon). The password is masked in output, logs, and errors. |
 | `PLUGGY_CLIENT_ID` / `PLUGGY_CLIENT_SECRET` | Pluggy API credentials. |
 
 > The on-disk config/data paths and `FINANCE_OS_*` environment variables retain their current names so existing installs keep working. A migration to phai-named paths is tracked separately.
@@ -308,9 +291,9 @@ Beyond `auth setup`, a few optional keys in `config.toml` tune the web app (`pha
 | `pluggy_env_path` | Path to a dotenv with `PLUGGY_CLIENT_ID` / `PLUGGY_CLIENT_SECRET`, loaded into the sync subprocess at request time (creds stay off the daemon plist). |
 | `locked_categories` | List of category ids (`parent` or `parent:sub`) treated as fixed/committed (rent, school, fixed bills). They're served with a `locked` tier — dropped from planning and shown with 🔒 — for past *and* future transactions. A per-transaction tier override still wins. |
 | `account_labels` | Map of `account_id` → friendly display name, overriding the raw bank label from Pluggy (useful when a household's accounts share the same label). Surfaced in the per-account balances. |
-| `planning_sheet_id` | Id of a Google Sheets spreadsheet you own (the part between `/d/` and `/edit` in its URL), shared with the BigQuery service account as an editor. `phai sheets sync` and every Pluggy sync keep one tab per month there, laid out like a household month tab: fixed bills, cards and income with `Previsto` and `Realizado`, `SALDO MES` and the cash gap before the 15th, plus card installments, debit spending and one block per category budget. Totals are formulas. Edits to `Item`, `Previsto`, `Ve.`, `Status` (`Cancelado`), `Repete` (`mensal`), `Categoria`, `Conta` and `Obs.` come back as forecasts; see ADR-0041. |
+| `planning_sheet_id` | Id of a Google Sheets spreadsheet you own (the part between `/d/` and `/edit` in its URL), shared with the planning sheet's own Google service account as an editor (a Sheets credential, not a storage credential). `phai sheets sync` and every Pluggy sync keep one tab per month there, laid out like a household month tab: fixed bills, cards and income with `Previsto` and `Realizado`, `SALDO MES` and the cash gap before the 15th, plus card installments, debit spending and one block per category budget. Totals are formulas. Edits to `Item`, `Previsto`, `Ve.`, `Status` (`Cancelado`), `Repete` (`mensal`), `Categoria`, `Conta` and `Obs.` come back as forecasts; see ADR-0041. |
 | `planning_sheet_months` | Month tabs the planning sheet carries, starting at the current month. Default `12`; `1` keeps only the current month. |
-| `database_url` | Postgres connection URL written by `phai auth setup --backend postgres --database-url <url>`. `PHAI_DATABASE_URL` overrides it; the password is masked wherever the URL is shown, logged, or reported in an error. |
+| `database_url` | Postgres connection URL written by `phai auth setup --database-url <url>`. `PHAI_DATABASE_URL` overrides it; the password is masked wherever the URL is shown, logged, or reported in an error. |
 
 ```toml
 locked_categories = ["moradia:aluguel", "educacao:escola"]
@@ -353,16 +336,14 @@ crates/
   phai-core/        Domain logic, storage trait, models, Pluggy client
   phai-cli/         CLI binary, report formatters, auto-update
 schema/
-  sqlite/           SQLite migrations
-  bigquery/         BigQuery migrations
-  postgres/         Postgres migrations (same numeric prefixes as sqlite/)
+  postgres/         Postgres migrations (the single persistence, ADR-0043)
 integrations/
   openclaw/         AI assistant skill + wrapper
 ```
 
-The `FinanceStore` trait abstracts SQLite, BigQuery and Postgres. Migrations are embedded into the binary at compile time via `include_str!`. Decimal arithmetic uses `rust_decimal` throughout.
+`FinanceStore` has a single implementation, `PostgresStore`; Postgres is the only persistence. The primary runs on the household server with a one-way push to Neon (see [docs/runbooks/neon-failover.md](docs/runbooks/neon-failover.md)). Migrations are embedded into the binary at compile time via `include_str!`. Decimal arithmetic uses `rust_decimal` throughout.
 
-Postgres tests run against a throwaway local cluster through the `test-support` feature (`cargo test -p phai-core --features test-support postgres`). The harness (`phai_core::test_support::postgres`) finds Postgres binaries via `PHAI_TEST_PG_BIN`, then `PATH`, then `pg_config --bindir`, and stops the cluster when the test ends or panics.
+Tests run against a throwaway local cluster through the `test-support` feature (`PHAI_TEST_PG_BIN` points at the Postgres binaries; `PostgresCluster::start` sets `LC_ALL=C`). The harness (`phai_core::test_support::postgres`) finds Postgres binaries via `PHAI_TEST_PG_BIN`, then `PATH`, then `pg_config --bindir`, stops the cluster when the test ends or panics, and never connects to the household server, Neon or any external database. Fixtures are synthetic.
 
 ## Self-update under the hood
 
@@ -387,8 +368,8 @@ The check is gated by:
 Pull requests welcome. Before large changes, open an issue to discuss the approach.
 
 - Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`).
-- Migrations land in `schema/postgres/` as well as `schema/sqlite/` and `schema/bigquery/` (same numeric prefix, equivalent semantics) and must be idempotent.
-- E2E tests prefer the SQLite backend over mocks.
+- Migrations land only in `schema/postgres/` and must be idempotent.
+- E2E tests run against the throwaway Postgres cluster (`phai_core::test_support::postgres`) with synthetic fixtures, never against the household server, Neon or any external database.
 - AGENTS.md guardrails: no personal counterparty names, account labels, or statement fingerprints in shared code.
 
 ## Links
