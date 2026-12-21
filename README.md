@@ -67,14 +67,16 @@ To put phai on a household member's Mac so they can read, recategorize and
 simulate against the **shared Postgres database** — without ever touching the
 terminal, database credentials, or Pluggy:
 
-1. **Owner — mint an invite** (one terminal command, on a machine with the
-   household database URL). The invite carries the Postgres URL for the member
-   role; the member role can read and write application tables but cannot
-   change the schema or manage roles:
+1. **Owner — mint an invite.** Once per database, as a Postgres superuser, create
+   the member role with `ops/postgres/member-role.sql`; members can read and
+   write application tables but cannot change the schema or manage roles. Then
+   give the device its own login in that role and put its URL in the invite:
 
    ```bash
+   psql -v ON_ERROR_STOP=1 -d phai -f ops/postgres/member-role.sql
+   psql -d phai -c "CREATE ROLE esposa LOGIN PASSWORD '<secret>' IN ROLE phai_member"
    phai invite create \
-     --database-url "$PHAI_DATABASE_URL" \
+     --database-url "postgres://esposa:<secret>@<host>:5432/phai" \
      --actor-id esposa --label "MacBook da Esposa"
    # prompts for a passphrase → prints a PHAI1E-… key
    ```

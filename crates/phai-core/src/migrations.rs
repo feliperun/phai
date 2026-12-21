@@ -4,7 +4,7 @@ use anyhow::{bail, Result};
 
 type Migration = (&'static str, &'static str);
 
-const POSTGRES_MIGRATIONS: [Migration; 46] = [
+const POSTGRES_MIGRATIONS: [Migration; 45] = [
     (
         "001_initial",
         include_str!("../../../schema/postgres/001_initial.sql"),
@@ -185,10 +185,6 @@ const POSTGRES_MIGRATIONS: [Migration; 46] = [
         "045_receipt_items",
         include_str!("../../../schema/postgres/045_receipt_items.sql"),
     ),
-    (
-        "046_member_role",
-        include_str!("../../../schema/postgres/046_member_role.sql"),
-    ),
 ];
 
 pub async fn run_migrations(store: &dyn FinanceStore, _config: &AppConfig) -> Result<Vec<String>> {
@@ -233,9 +229,6 @@ mod tests {
         assert!(POSTGRES_MIGRATIONS
             .iter()
             .any(|(version, _)| *version == "045_receipt_items"));
-        assert!(POSTGRES_MIGRATIONS
-            .iter()
-            .any(|(version, _)| *version == "046_member_role"));
     }
 
     #[test]
