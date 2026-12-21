@@ -36,7 +36,6 @@ mod category_cmd;
 mod enrich;
 mod forecast_cmd;
 mod human_format;
-mod import_cmd;
 mod installment_anatomy;
 mod mcp;
 mod planning_sheet_apply;
@@ -274,7 +273,6 @@ struct AuthSetupArgs {
 #[derive(Subcommand)]
 enum AdminCommand {
     Migrate,
-    ImportBigquery(import_cmd::ImportBigqueryArgs),
     ImportLegacy(ImportLegacyArgs),
     Reclassify(ReclassifyArgs),
     /// Name past transactions without a description from the label
@@ -3404,7 +3402,6 @@ async fn run_invite(command: InviteCommand) -> Result<()> {
 async fn run_admin(command: AdminCommand) -> Result<()> {
     match command {
         AdminCommand::Migrate => admin_migrate().await,
-        AdminCommand::ImportBigquery(args) => import_cmd::run(args).await,
         AdminCommand::ImportLegacy(args) => admin_import_legacy(args).await,
         AdminCommand::Reclassify(args) => admin_reclassify(args).await,
         AdminCommand::Relabel(args) => relabel_cmd::run(args).await,

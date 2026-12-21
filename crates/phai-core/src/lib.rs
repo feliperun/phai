@@ -5,7 +5,6 @@ pub mod config;
 pub mod enrichment;
 pub mod google_sheets;
 pub mod idempotency;
-pub mod import;
 pub mod installments;
 pub mod invite;
 pub mod legacy;
