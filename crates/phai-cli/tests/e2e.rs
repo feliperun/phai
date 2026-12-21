@@ -1,5 +1,6 @@
 use assert_cmd::prelude::*;
 use chrono::{Datelike, Duration, Utc};
+use phai_core::test_support::postgres::PostgresCluster;
 use predicates::prelude::*;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -74,6 +75,135 @@ fn setup_local_auth_migrate(config_dir: &Path, data_dir: &Path) {
     .success();
 }
 
+fn setup_postgres_auth_migrate(config_dir: &Path, data_dir: &Path) -> PostgresCluster {
+    let cluster = PostgresCluster::start().expect("start throwaway Postgres cluster");
+    envs(
+        cargo_bin()
+            .arg("auth")
+            .arg("setup")
+            .arg("--backend")
+            .arg("postgres")
+            .arg("--actor-id")
+            .arg("test-actor")
+            .arg("--database-url")
+            .arg(cluster.url()),
+        config_dir,
+        data_dir,
+    )
+    .assert()
+    .success();
+
+    envs(
+        cargo_bin().arg("admin").arg("migrate"),
+        config_dir,
+        data_dir,
+    )
+    .assert()
+    .success();
+    cluster
+}
+
+fn pg_query_vars(
+    cluster: &PostgresCluster,
+    sql: &str,
+    vars: &[(&str, &str)],
+) -> Vec<Vec<Option<String>>> {
+    let mut cmd = Command::new(cluster.bindir().join("psql"));
+    cmd.arg("-h")
+        .arg("127.0.0.1")
+        .arg("-p")
+        .arg(cluster.port().to_string())
+        .arg("-U")
+        .arg("postgres")
+        .arg("-d")
+        .arg(cluster.database())
+        .args([
+            "-X",
+            "-q",
+            "-t",
+            "-A",
+            "-F",
+            "\t",
+            "-P",
+            "null=__NULL__",
+            "-v",
+            "ON_ERROR_STOP=1",
+        ]);
+    for (name, value) in vars {
+        cmd.arg("-v").arg(format!("{name}={value}"));
+    }
+    let output = cmd
+        .arg("-c")
+        .arg(sql)
+        .env("LC_ALL", "C")
+        .output()
+        .expect("run psql query");
+    assert!(
+        output.status.success(),
+        "psql query failed:\n{sql}\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("utf8 psql output");
+    stdout
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            line.split('\t')
+                .map(|cell| {
+                    if cell == "__NULL__" {
+                        None
+                    } else {
+                        Some(cell.to_string())
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn pg_query(cluster: &PostgresCluster, sql: &str) -> Vec<Vec<Option<String>>> {
+    pg_query_vars(cluster, sql, &[])
+}
+
+fn pg_exec(cluster: &PostgresCluster, sql: &str) {
+    drop(pg_query_vars(cluster, sql, &[]));
+}
+
+fn pg_exec_vars(cluster: &PostgresCluster, sql: &str, vars: &[(&str, &str)]) {
+    drop(pg_query_vars(cluster, sql, vars));
+}
+
+fn pg_value(cluster: &PostgresCluster, sql: &str) -> Option<String> {
+    pg_value_vars(cluster, sql, &[])
+}
+
+fn pg_value_vars(cluster: &PostgresCluster, sql: &str, vars: &[(&str, &str)]) -> Option<String> {
+    pg_query_vars(cluster, sql, vars)
+        .into_iter()
+        .next()
+        .and_then(|row| row.into_iter().next())
+        .flatten()
+}
+
+fn pg_text(cluster: &PostgresCluster, sql: &str) -> String {
+    pg_value(cluster, sql).expect("query returned no value")
+}
+
+fn pg_text_vars(cluster: &PostgresCluster, sql: &str, vars: &[(&str, &str)]) -> String {
+    pg_value_vars(cluster, sql, vars).expect("query returned no value")
+}
+
+fn pg_count(cluster: &PostgresCluster, sql: &str) -> i64 {
+    pg_text(cluster, sql).parse().expect("parse count")
+}
+
+fn pg_count_vars(cluster: &PostgresCluster, sql: &str, vars: &[(&str, &str)]) -> i64 {
+    pg_text_vars(cluster, sql, vars)
+        .parse()
+        .expect("parse count")
+}
+
 fn seed_fixture_sync(temp: &TempDir, config_dir: &Path, data_dir: &Path) {
     let pluggy_config = temp.path().join("pluggy-config.json");
     write_file(
@@ -120,22 +250,17 @@ fn transaction_anatomy_fields_and_pending_commands_work() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(&db_path).expect("open db");
-    let (raw, description): (String, Option<String>) = conn
-        .query_row(
-            "SELECT raw_description, description
-             FROM transactions
-             WHERE transaction_id = 'pluggy-fixture-001'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .expect("anatomy row");
-    assert_eq!(raw, "Supermercado Angeloni");
-    assert!(description.is_none());
+    let anatomy = pg_query(
+        &cluster,
+        "SELECT raw_description, description
+         FROM transactions
+         WHERE transaction_id = 'pluggy-fixture-001'",
+    );
+    assert_eq!(anatomy[0][0].as_deref(), Some("Supermercado Angeloni"));
+    assert!(anatomy[0][1].is_none());
 
     envs(
         cargo_bin()
@@ -155,18 +280,15 @@ fn transaction_anatomy_fields_and_pending_commands_work() {
     .assert()
     .success();
 
-    let (description, merchant, purpose): (String, String, String) = conn
-        .query_row(
-            "SELECT description, merchant_name, purpose
-             FROM transactions
-             WHERE transaction_id = 'pluggy-fixture-001'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .expect("updated anatomy row");
-    assert_eq!(description, "Compra mensal de mercado");
-    assert_eq!(merchant, "Mercado Exemplo");
-    assert_eq!(purpose, "Reposição da cozinha");
+    let updated = pg_query(
+        &cluster,
+        "SELECT description, merchant_name, purpose
+         FROM transactions
+         WHERE transaction_id = 'pluggy-fixture-001'",
+    );
+    assert_eq!(updated[0][0].as_deref(), Some("Compra mensal de mercado"));
+    assert_eq!(updated[0][1].as_deref(), Some("Mercado Exemplo"));
+    assert_eq!(updated[0][2].as_deref(), Some("Reposição da cozinha"));
 
     let pending = envs(
         cargo_bin()
@@ -270,18 +392,15 @@ fn transaction_anatomy_fields_and_pending_commands_work() {
     assert_eq!(applied["updatedMerchantName"], true);
     assert_eq!(applied["updatedCategory"], true);
 
-    let (description, merchant, category): (String, String, String) = conn
-        .query_row(
-            "SELECT description, merchant_name, category_id
-             FROM transactions
-             WHERE transaction_id = 'pluggy-fixture-003'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .expect("reviewed anatomy row");
-    assert_eq!(description, "Refeição revisada");
-    assert_eq!(merchant, "Restaurante Exemplo");
-    assert_eq!(category, "alimentacao:restaurantes");
+    let reviewed = pg_query(
+        &cluster,
+        "SELECT description, merchant_name, category_id
+         FROM transactions
+         WHERE transaction_id = 'pluggy-fixture-003'",
+    );
+    assert_eq!(reviewed[0][0].as_deref(), Some("Refeição revisada"));
+    assert_eq!(reviewed[0][1].as_deref(), Some("Restaurante Exemplo"));
+    assert_eq!(reviewed[0][2].as_deref(), Some("alimentacao:restaurantes"));
 }
 
 #[test]
@@ -289,7 +408,7 @@ fn review_human_queue_filters_by_month_account_category_and_merchant() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
     let review_queue = envs(
@@ -332,27 +451,7 @@ fn milestone_zero_local_sync_and_report() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("local-dev"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
@@ -408,66 +507,6 @@ fn milestone_zero_local_sync_and_report() {
 }
 
 #[test]
-fn split_commands_are_bigquery_only_on_local_backend() {
-    let temp = TempDir::new().expect("tempdir");
-    let config_dir = temp.path().join("config");
-    let data_dir = temp.path().join("data");
-    let unsupported = "transaction split/detailing is supported only on the BigQuery backend";
-
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    for args in [
-        vec![
-            "tx",
-            "split",
-            "preview",
-            "--transaction-id",
-            "tx-1",
-            "--payload",
-            "missing.json",
-        ],
-        vec![
-            "tx",
-            "split",
-            "apply",
-            "--transaction-id",
-            "tx-1",
-            "--payload",
-            "missing.json",
-        ],
-        vec!["tx", "split", "show", "--transaction-id", "tx-1"],
-        vec![
-            "tx",
-            "split",
-            "clear",
-            "--transaction-id",
-            "tx-1",
-            "--reason",
-            "test",
-        ],
-        vec!["report", "split-candidates", "--json"],
-        vec!["report", "item-prices", "--query", "leite", "--json"],
-    ] {
-        envs(cargo_bin().args(args), &config_dir, &data_dir)
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains(unsupported));
-    }
-}
-
-#[test]
 fn import_legacy_is_idempotent() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
@@ -496,27 +535,7 @@ fn import_legacy_is_idempotent() {
         "version: 1\ncategories:\n  - id: mercado_rule\n    match:\n      contains_any: [\"mercado\"]\n    set:\n      category: Alimentacao\n      subcategory: Mercado\n",
     );
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     for _ in 0..2 {
         envs(
@@ -533,17 +552,9 @@ fn import_legacy_is_idempotent() {
         .stdout(predicate::str::contains("- transactions: 1"));
     }
 
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(db_path).expect("open db");
-    let tx_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM transactions", [], |row| row.get(0))
-        .expect("count transactions");
-    let rule_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM rules", [], |row| row.get(0))
-        .expect("count rules");
-    let forecast_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM forecast", [], |row| row.get(0))
-        .expect("count forecast");
+    let tx_count = pg_count(&cluster, "SELECT COUNT(*) FROM transactions");
+    let rule_count = pg_count(&cluster, "SELECT COUNT(*) FROM rules");
+    let forecast_count = pg_count(&cluster, "SELECT COUNT(*) FROM forecast");
 
     assert_eq!(tx_count, 1);
     assert_eq!(rule_count, 2);
@@ -556,27 +567,7 @@ fn mutating_commands_feed_reporting_views() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
@@ -838,43 +829,26 @@ fn mutating_commands_feed_reporting_views() {
     assert_eq!(scenario_json["extraExpense"], "80");
     assert_ne!(scenario_json["carryoverOpenCardAmount"], "0");
 
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(db_path).expect("open db");
-    let saved_context: String = conn
-        .query_row(
-            "SELECT context FROM transactions WHERE transaction_id = 'manual-checking-001'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("saved context");
-    let saved_category: String = conn
-        .query_row(
-            "SELECT category_id FROM transactions WHERE transaction_id = 'manual-checking-001'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("saved category");
-    let account_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM accounts WHERE account_id = 'reserva_emergencia'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("count account");
-    let rule_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM rules WHERE rule_id = 'farmacia_rule'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("count rule");
-    let forecast_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM forecast WHERE forecast_id = 'mercado_planejado'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("count forecast");
+    let saved_context = pg_text(
+        &cluster,
+        "SELECT context FROM transactions WHERE transaction_id = 'manual-checking-001'",
+    );
+    let saved_category = pg_text(
+        &cluster,
+        "SELECT category_id FROM transactions WHERE transaction_id = 'manual-checking-001'",
+    );
+    let account_count = pg_count(
+        &cluster,
+        "SELECT COUNT(*) FROM accounts WHERE account_id = 'reserva_emergencia'",
+    );
+    let rule_count = pg_count(
+        &cluster,
+        "SELECT COUNT(*) FROM rules WHERE rule_id = 'farmacia_rule'",
+    );
+    let forecast_count = pg_count(
+        &cluster,
+        "SELECT COUNT(*) FROM forecast WHERE forecast_id = 'mercado_planejado'",
+    );
 
     assert_eq!(saved_context, "Exame de rotina anual");
     assert_eq!(saved_category, "saude:exames");
@@ -883,13 +857,10 @@ fn mutating_commands_feed_reporting_views() {
     assert_eq!(forecast_count, 1);
 
     // Credit-card debit from Pluggy (positive +150) must be stored as negative
-    let cc_debit_amount: String = conn
-        .query_row(
-            "SELECT amount FROM transactions WHERE transaction_id = 'pluggy-fixture-003'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("credit card debit amount");
+    let cc_debit_amount = pg_text(
+        &cluster,
+        "SELECT amount FROM transactions WHERE transaction_id = 'pluggy-fixture-003'",
+    );
     let cc_debit_val: f64 = cc_debit_amount.parse().expect("parse cc debit");
     assert!(
         cc_debit_val < 0.0,
@@ -901,13 +872,10 @@ fn mutating_commands_feed_reporting_views() {
     );
 
     // Credit-card credit (refund +42.50) must stay positive
-    let cc_credit_amount: String = conn
-        .query_row(
-            "SELECT amount FROM transactions WHERE transaction_id = 'pluggy-fixture-004'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("credit card credit amount");
+    let cc_credit_amount = pg_text(
+        &cluster,
+        "SELECT amount FROM transactions WHERE transaction_id = 'pluggy-fixture-004'",
+    );
     let cc_credit_val: f64 = cc_credit_amount.parse().expect("parse cc credit");
     assert!(
         cc_credit_val > 0.0,
@@ -921,27 +889,7 @@ fn report_card_closed_insights_includes_categories_recurring_subscriptions_and_i
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
@@ -1084,27 +1032,7 @@ fn report_views_exclude_legacy_manual_statement_when_pluggy_match_exists() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
@@ -1129,13 +1057,10 @@ fn report_views_exclude_legacy_manual_statement_when_pluggy_match_exists() {
     .assert()
     .success();
 
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(db_path).expect("open db");
-    conn.execute(
+    pg_exec(
+        &cluster,
         "UPDATE transactions SET source = 'legacy' WHERE transaction_id = 'manual_statement_test_dup'",
-        [],
-    )
-    .expect("set manual source as legacy");
+    );
 
     let json_output = envs(
         cargo_bin()
@@ -1183,27 +1108,7 @@ fn card_summary_excludes_legacy_manual_shadow() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
@@ -1228,13 +1133,10 @@ fn card_summary_excludes_legacy_manual_shadow() {
     .assert()
     .success();
 
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(&db_path).expect("open db");
-    conn.execute(
+    pg_exec(
+        &cluster,
         "UPDATE transactions SET source = 'legacy' WHERE transaction_id = 'manual_statement_cashflow_dup'",
-        [],
-    )
-    .expect("set manual source as legacy");
+    );
 
     // Only the Pluggy -150.00 charge belongs to shared_credit; with dedup the
     // legacy shadow drops, so total_charges must remain 150.00 (not 300.00).
@@ -1274,7 +1176,7 @@ fn cashflow_details_expands_paid_card_bill_and_forecast() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     for (account_id, account_type, label) in [
         ("primary_checking", "checking", "Primary Checking"),
@@ -1301,15 +1203,12 @@ fn cashflow_details_expands_paid_card_bill_and_forecast() {
         .success();
     }
 
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(&db_path).expect("open db");
-    conn.execute(
+    pg_exec(
+        &cluster,
         "UPDATE accounts
-         SET metadata_json = '{\"billing_closing_day\":10}'
+         SET metadata_json = '{\"billing_closing_day\":10}'::jsonb
          WHERE account_id = 'visa_credit'",
-        [],
-    )
-    .expect("set credit metadata");
+    );
 
     let upsert_tx = |id: &str,
                      account: &str,
@@ -1523,27 +1422,7 @@ fn report_ofx_consistency_compares_transactions_row_by_row() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     for (tx_id, date, description, amount) in [
         ("tx-ofx-1", "2026-05-01", "Padaria Centro", "-20.00"),
@@ -1651,27 +1530,7 @@ fn sync_json_summary_counts_only_new_transactions() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     let pluggy_config = temp.path().join("pluggy-config.json");
     write_file(
@@ -1763,27 +1622,7 @@ fn sync_json_summary_includes_pending_metadata_fields() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     let pluggy_config = temp.path().join("pluggy-config.json");
     write_file(
@@ -1874,27 +1713,7 @@ fn sync_notify_summary_outputs_human_readable_message() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     let pluggy_config = temp.path().join("pluggy-config.json");
     write_file(
@@ -1948,19 +1767,7 @@ fn sync_rejects_multiple_summary_output_modes() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     envs(
         cargo_bin()
@@ -1984,27 +1791,7 @@ fn sync_json_summary_survives_missing_effective_view() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     let pluggy_config = temp.path().join("pluggy-config.json");
     write_file(
@@ -2024,12 +1811,7 @@ fn sync_json_summary_survives_missing_effective_view() {
         "id,owner,type,bank,label,pluggy_account_id,pluggy_item_id,billing_closing_day,billing_due_day\nprimary_checking,primary,checking,fintech,Primary Checking,fixture-checking,item-1,,\nshared_credit,secondary,credit,fintech,Shared Credit Card,fixture-credit,item-2,3,10\n",
     );
 
-    let db_path = data_dir.join("phai.local.db");
-    {
-        let conn = Connection::open(&db_path).expect("open db");
-        conn.execute("DROP VIEW v_transactions_effective", [])
-            .expect("drop effective view");
-    }
+    pg_exec(&cluster, "DROP VIEW v_transactions_reportable CASCADE");
 
     let fixture_path = temp.path().join("pluggy_fixture_uncategorized.json");
     write_file(
@@ -2121,10 +1903,7 @@ fn sync_json_summary_survives_missing_effective_view() {
         "warning should explain degraded summary: {warnings:?}"
     );
 
-    let conn = Connection::open(&db_path).expect("reopen db");
-    let tx_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM transactions", [], |row| row.get(0))
-        .expect("count transactions");
+    let tx_count = pg_count(&cluster, "SELECT COUNT(*) FROM transactions");
     assert_eq!(tx_count, 2);
 }
 
@@ -2134,27 +1913,7 @@ fn sync_rebinds_fixture_account_by_item_id() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     let pluggy_config = temp.path().join("pluggy-config.json");
     write_file(
@@ -2195,22 +1954,14 @@ fn sync_rebinds_fixture_account_by_item_id() {
     .success()
     .stdout(predicate::str::contains("- transactions: 4"));
 
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(db_path).expect("open db");
-    let rebound_checking: String = conn
-        .query_row(
-            "SELECT pluggy_account_id FROM accounts WHERE account_id = 'primary_checking'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("checking rebind");
-    let rebound_credit: String = conn
-        .query_row(
-            "SELECT pluggy_account_id FROM accounts WHERE account_id = 'shared_credit'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("credit rebind");
+    let rebound_checking = pg_text(
+        &cluster,
+        "SELECT pluggy_account_id FROM accounts WHERE account_id = 'primary_checking'",
+    );
+    let rebound_credit = pg_text(
+        &cluster,
+        "SELECT pluggy_account_id FROM accounts WHERE account_id = 'shared_credit'",
+    );
 
     assert_eq!(rebound_checking, "fixture-checking");
     assert_eq!(rebound_credit, "fixture-credit");
@@ -2222,27 +1973,7 @@ fn rule_and_context_inspection_commands_work() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     envs(
         cargo_bin()
@@ -2344,27 +2075,7 @@ fn sync_applies_db_rules_without_hardcoded_personal_logic() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     envs(
         cargo_bin()
@@ -2491,22 +2202,14 @@ fn sync_applies_db_rules_without_hardcoded_personal_logic() {
     .success()
     .stdout(predicate::str::contains("- linhas: 0"));
 
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(db_path).expect("open db");
-    let category_id: String = conn
-        .query_row(
-            "SELECT category_id FROM transactions WHERE transaction_id = 'rule-fixture-001'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("category from db rule");
-    let category_source: String = conn
-        .query_row(
-            "SELECT category_source FROM transactions WHERE transaction_id = 'rule-fixture-001'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("category source from db rule");
+    let category_id = pg_text(
+        &cluster,
+        "SELECT category_id FROM transactions WHERE transaction_id = 'rule-fixture-001'",
+    );
+    let category_source = pg_text(
+        &cluster,
+        "SELECT category_source FROM transactions WHERE transaction_id = 'rule-fixture-001'",
+    );
 
     assert_eq!(category_id, "credit-card-payment");
     assert_eq!(category_source, "rule");
@@ -2518,27 +2221,7 @@ fn sync_fails_when_pluggy_item_id_diverges_between_sources() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     let pluggy_config = temp.path().join("pluggy-config.json");
     write_file(
@@ -2585,27 +2268,7 @@ fn sync_fails_when_two_bindings_resolve_to_same_pluggy_account() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     // Two bindings both targeting the same fixture account id: collision must be detected.
     let pluggy_config = temp.path().join("pluggy-config.json");
@@ -2654,27 +2317,7 @@ fn rule_list_rejects_invalid_status_value() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     envs(
         cargo_bin()
@@ -2695,27 +2338,7 @@ fn tx_list_context_text_output_includes_transaction_id() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
@@ -2752,19 +2375,13 @@ fn account_snapshot_idempotent_same_day() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     // Sync twice — snapshots must not duplicate.
     seed_fixture_sync(&temp, &config_dir, &data_dir);
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(db_path).expect("open db");
-    let count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM account_snapshots", [], |row| {
-            row.get(0)
-        })
-        .expect("count snapshots");
+    let count = pg_count(&cluster, "SELECT COUNT(*) FROM account_snapshots");
     // Two accounts, synced twice in the same run → still 2 (idempotent).
     assert_eq!(count, 2, "expected 1 snapshot per account, not duplicates");
 }
@@ -2775,21 +2392,15 @@ fn account_snapshot_records_balance() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(db_path).expect("open db");
-
     // Checking account fixture balance is 1342.44.
-    let checking_balance: Option<String> = conn
-        .query_row(
-            "SELECT balance FROM account_snapshots WHERE account_id = 'primary_checking'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("query checking balance");
+    let checking_balance = pg_value(
+        &cluster,
+        "SELECT balance FROM account_snapshots WHERE account_id = 'primary_checking'",
+    );
     assert!(
         checking_balance.is_some(),
         "checking snapshot must have a balance"
@@ -2807,22 +2418,15 @@ fn account_snapshot_source_is_pluggy() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(db_path).expect("open db");
-
-    let distinct_sources: Vec<String> = {
-        let mut stmt = conn
-            .prepare("SELECT DISTINCT source FROM account_snapshots")
-            .expect("prepare");
-        stmt.query_map([], |row| row.get(0))
-            .expect("query")
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .expect("collect")
-    };
+    let distinct_sources: Vec<String> =
+        pg_query(&cluster, "SELECT DISTINCT source FROM account_snapshots")
+            .into_iter()
+            .map(|row| row[0].clone().expect("source"))
+            .collect();
     assert_eq!(distinct_sources, vec!["pluggy"]);
 }
 
@@ -2834,7 +2438,7 @@ fn tx_find_no_match_returns_empty() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
     envs(
@@ -2857,7 +2461,7 @@ fn tx_find_single_match() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
     // "Supermercado Angeloni" is in the fixture.
@@ -2881,7 +2485,7 @@ fn tx_find_case_insensitive() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
     // "angeloni" lower-case should still match "Supermercado Angeloni".
@@ -2905,7 +2509,7 @@ fn tx_find_json_output() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
     let output = envs(
@@ -2934,7 +2538,7 @@ fn tx_find_multiple_matches() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
     // Add a manual transaction that also matches "compra".
@@ -3009,7 +2613,7 @@ fn tx_pending_returns_only_no_context_txs() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
     // Assign context to one transaction so it should not appear in pending.
@@ -3066,7 +2670,7 @@ fn tx_pending_respects_limit() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
     let output = envs(
@@ -3098,7 +2702,7 @@ fn tx_set_context_by_desc_dry_run_writes_nothing() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
     // Dry-run: should succeed and show what would change.
@@ -3119,15 +2723,10 @@ fn tx_set_context_by_desc_dry_run_writes_nothing() {
     .stdout(predicate::str::contains("pluggy-fixture-001"));
 
     // Verify nothing was written to DB.
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(db_path).expect("open db");
-    let ctx: Option<String> = conn
-        .query_row(
-            "SELECT context FROM transactions WHERE transaction_id = 'pluggy-fixture-001'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("query");
+    let ctx = pg_value(
+        &cluster,
+        "SELECT context FROM transactions WHERE transaction_id = 'pluggy-fixture-001'",
+    );
     assert!(ctx.is_none(), "dry-run must not write context, got {ctx:?}");
 }
 
@@ -3137,7 +2736,7 @@ fn tx_set_context_by_desc_real_applies_context() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
     envs(
@@ -3155,25 +2754,17 @@ fn tx_set_context_by_desc_real_applies_context() {
     .success()
     .stdout(predicate::str::contains("1 transação"));
 
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(db_path).expect("open db");
-    let ctx: Option<String> = conn
-        .query_row(
-            "SELECT context FROM transactions WHERE transaction_id = 'pluggy-fixture-001'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("query");
+    let ctx = pg_value(
+        &cluster,
+        "SELECT context FROM transactions WHERE transaction_id = 'pluggy-fixture-001'",
+    );
     assert_eq!(ctx.as_deref(), Some("mercado-mes"));
 
     // Audit event must exist.
-    let audit_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM audit_log WHERE entity_id = 'pluggy-fixture-001' AND action = 'set_context_by_desc'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("audit count");
+    let audit_count = pg_count(
+        &cluster,
+        "SELECT COUNT(*) FROM audit_log WHERE entity_id = 'pluggy-fixture-001' AND action = 'set_context_by_desc'",
+    );
     assert!(audit_count >= 1, "audit event must be recorded");
 }
 
@@ -3184,7 +2775,7 @@ fn tx_set_context_by_desc_idempotent_rerun() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
     for _ in 0..2 {
@@ -3203,15 +2794,10 @@ fn tx_set_context_by_desc_idempotent_rerun() {
         .success();
     }
 
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(db_path).expect("open db");
-    let ctx: Option<String> = conn
-        .query_row(
-            "SELECT context FROM transactions WHERE transaction_id = 'pluggy-fixture-001'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("query");
+    let ctx = pg_value(
+        &cluster,
+        "SELECT context FROM transactions WHERE transaction_id = 'pluggy-fixture-001'",
+    );
     assert_eq!(ctx.as_deref(), Some("mercado-idem"));
 }
 
@@ -3221,7 +2807,7 @@ fn tx_set_context_by_desc_json_output() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
     let output = envs(
@@ -3249,36 +2835,17 @@ fn tx_set_context_by_desc_json_output() {
     assert_eq!(arr[0]["transactionId"].as_str(), Some("pluggy-fixture-001"));
 }
 
-fn setup_local(temp: &TempDir) -> (std::path::PathBuf, std::path::PathBuf) {
+fn setup_postgres(temp: &TempDir) -> (PostgresCluster, std::path::PathBuf, std::path::PathBuf) {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-    (config_dir, data_dir)
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
+    (cluster, config_dir, data_dir)
 }
 
 #[test]
 fn budget_upsert_creates_and_updates() {
     let temp = TempDir::new().expect("tempdir");
-    let (config_dir, data_dir) = setup_local(&temp);
+    let (_cluster, config_dir, data_dir) = setup_postgres(&temp);
 
     // First upsert — creates
     envs(
@@ -3350,7 +2917,7 @@ fn budget_upsert_creates_and_updates() {
 #[test]
 fn budget_list_filters_by_month() {
     let temp = TempDir::new().expect("tempdir");
-    let (config_dir, data_dir) = setup_local(&temp);
+    let (_cluster, config_dir, data_dir) = setup_postgres(&temp);
 
     // Insert a default budget (no month)
     envs(
@@ -3424,7 +2991,7 @@ fn budget_list_filters_by_month() {
 #[test]
 fn budget_status_shows_usage_pct() {
     let temp = TempDir::new().expect("tempdir");
-    let (config_dir, data_dir) = setup_local(&temp);
+    let (_cluster, config_dir, data_dir) = setup_postgres(&temp);
 
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
@@ -3465,7 +3032,7 @@ fn budget_status_shows_usage_pct() {
 #[test]
 fn budget_status_json_is_parseable() {
     let temp = TempDir::new().expect("tempdir");
-    let (config_dir, data_dir) = setup_local(&temp);
+    let (_cluster, config_dir, data_dir) = setup_postgres(&temp);
 
     seed_fixture_sync(&temp, &config_dir, &data_dir);
 
@@ -3523,7 +3090,7 @@ fn budget_status_json_is_parseable() {
 #[test]
 fn budget_default_applies_to_every_month() {
     let temp = TempDir::new().expect("tempdir");
-    let (config_dir, data_dir) = setup_local(&temp);
+    let (_cluster, config_dir, data_dir) = setup_postgres(&temp);
 
     // Default budget (no month_ref)
     envs(
@@ -3569,7 +3136,7 @@ fn budget_default_applies_to_every_month() {
 #[test]
 fn budget_explicit_month_takes_precedence_over_default() {
     let temp = TempDir::new().expect("tempdir");
-    let (config_dir, data_dir) = setup_local(&temp);
+    let (_cluster, config_dir, data_dir) = setup_postgres(&temp);
 
     // Default budget
     envs(
@@ -3644,7 +3211,7 @@ fn installments_detected_from_pluggy_credit_card_metadata() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     // Pluggy fixture: two credit-card installment transactions.
     //   tx-inst-meta: description is clean; installment info only in
@@ -3833,7 +3400,7 @@ fn cards_installments_only_preserves_paid_status() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     // closing_day=3 → April transactions on/after the 3rd belong to the
     // bill that closes 2026-05-03; close_date < today (2026-05-19+) so the
@@ -3954,14 +3521,12 @@ fn cards_installments_only_preserves_paid_status() {
     // not import the value from the accounts CSV on first sync. Inject it
     // directly so the bill clustering uses the synthetic close date that
     // makes target_month=2026-05 resolve to a closed bill with a payment.
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(&db_path).expect("open sqlite");
-    conn.execute(
-        "UPDATE accounts SET metadata_json = json_set(metadata_json, '$.billing_closing_day', '3') WHERE account_id = 'cc'",
-        [],
-    )
-    .expect("inject billing_closing_day");
-    drop(conn);
+    pg_exec(
+        &cluster,
+        "UPDATE accounts
+         SET metadata_json = jsonb_set(metadata_json, '{billing_closing_day}', '\"3\"')
+         WHERE account_id = 'cc'",
+    );
 
     // Baseline: without the filter, the bill should be flagged as paid.
     let baseline = envs(
@@ -4037,27 +3602,7 @@ fn amount_cents_exact_integer_sum_regression() {
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
 
-    envs(
-        cargo_bin()
-            .arg("auth")
-            .arg("setup")
-            .arg("--backend")
-            .arg("local")
-            .arg("--actor-id")
-            .arg("test-actor"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
-
-    envs(
-        cargo_bin().arg("admin").arg("migrate"),
-        &config_dir,
-        &data_dir,
-    )
-    .assert()
-    .success();
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     // Cash-basis cashflow only sees checking accounts. Seed one so the
     // manual transactions below are picked up by the new aggregator.
@@ -4113,20 +3658,14 @@ fn amount_cents_exact_integer_sum_regression() {
         .success();
     }
 
-    // Verify amount_cents column directly via SQLite.
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(&db_path).expect("open db");
-
+    // Verify amount_cents column directly via SQL.
     // Every row must have a non-NULL amount_cents that matches ROUND(amount * 100).
-    let mismatch_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM transactions
-             WHERE amount_cents IS NULL
-                OR amount_cents != CAST(ROUND(CAST(amount AS REAL) * 100) AS INTEGER)",
-            [],
-            |row| row.get(0),
-        )
-        .expect("count mismatches");
+    let mismatch_count = pg_count(
+        &cluster,
+        "SELECT COUNT(*) FROM transactions
+         WHERE amount_cents IS NULL
+            OR amount_cents != CAST(ROUND(amount * 100) AS INTEGER)",
+    );
     assert_eq!(mismatch_count, 0, "amount_cents mismatch detected");
 
     // Verify exact aggregation via `report cashflow --month 2026-05 --json`.
@@ -4171,19 +3710,28 @@ fn amount_cents_exact_integer_sum_regression() {
         "net deve ser exato"
     );
 
-    // Also verify the v_cashflow view via direct SQLite query as a
+    // Also verify the v_cashflow view via direct SQL query as a
     // belt-and-suspenders integer-cent check at the storage layer.
-    let (view_income, view_expenses, view_net): (String, String, String) = conn
-        .query_row(
-            "SELECT income, expenses, net FROM v_cashflow WHERE month_ref = '2026-05'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .expect("v_cashflow query");
-
-    assert_eq!(view_income, "5001.99", "v_cashflow income exato");
-    assert_eq!(view_expenses, "1234.62", "v_cashflow expenses exato");
-    assert_eq!(view_net, "3767.37", "v_cashflow net exato");
+    let view_row = pg_query(
+        &cluster,
+        "SELECT income, expenses, net FROM v_cashflow WHERE month_ref = '2026-05'",
+    );
+    let view_row = &view_row[0];
+    assert_eq!(
+        view_row[0].as_deref(),
+        Some("5001.99"),
+        "v_cashflow income exato"
+    );
+    assert_eq!(
+        view_row[1].as_deref(),
+        Some("1234.62"),
+        "v_cashflow expenses exato"
+    );
+    assert_eq!(
+        view_row[2].as_deref(),
+        Some("3767.37"),
+        "v_cashflow net exato"
+    );
 }
 
 #[test]
@@ -4197,7 +3745,7 @@ fn cashflow_is_cash_basis_on_checking_accounts() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     // Two accounts: one checking, one credit.
     envs(
@@ -4317,9 +3865,8 @@ fn cashflow_is_cash_basis_on_checking_accounts() {
     // Seed a snapshot for the checking account at 2026-04-30 (last day of
     // previous month) so opening_balance can be anchored. Closing then
     // rolls forward by sum(amount) on checking up to today.
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(&db_path).expect("open db");
-    conn.execute(
+    pg_exec(
+        &cluster,
         "INSERT INTO account_snapshots (
             snapshot_id, account_id, snapshot_date, balance, credit_limit,
             currency_code, source, actor_id, idempotency_key, metadata_json, created_at
@@ -4328,10 +3875,7 @@ fn cashflow_is_cash_basis_on_checking_accounts() {
             'BRL', 'manual', 'test-actor', 'snap-checking-a-key',
             '{}', '2026-04-30T12:00:00Z'
          )",
-        [],
-    )
-    .expect("insert snapshot");
-    drop(conn);
+    );
 
     // ── Happy path: anchored balances, cash-basis filtering ──
     let raw = envs(
@@ -4379,10 +3923,7 @@ fn cashflow_is_cash_basis_on_checking_accounts() {
     assert_eq!(cf["accounts_considered"], Value::Number(1.into()));
 
     // ── Edge case: drop the snapshot → balances go null ──
-    let conn = Connection::open(&db_path).expect("open db");
-    conn.execute("DELETE FROM account_snapshots", [])
-        .expect("drop snapshots");
-    drop(conn);
+    pg_exec(&cluster, "DELETE FROM account_snapshots");
 
     let raw2 = envs(
         cargo_bin()
@@ -4416,7 +3957,7 @@ fn cashflow_chart_emits_svg_and_optional_sparkline() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     envs(
         cargo_bin()
@@ -4484,21 +4025,19 @@ fn cashflow_chart_emits_svg_and_optional_sparkline() {
     // anchor. We just put it at "today minus 200 days" — plenty of head
     // room for the default 6-month window.
     let snap_date = today - chrono::Duration::days(200);
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(&db_path).expect("open db");
-    conn.execute(
+    let snap_date_text = snap_date.format("%Y-%m-%d").to_string();
+    pg_exec_vars(
+        &cluster,
         "INSERT INTO account_snapshots (
             snapshot_id, account_id, snapshot_date, balance, credit_limit,
             currency_code, source, actor_id, idempotency_key, metadata_json, created_at
          ) VALUES (
-            'snap-chk', 'chk', ?1, '8000.00', NULL,
+            'snap-chk', 'chk', :'snap_date', '8000.00', NULL,
             'BRL', 'manual', 'test-actor', 'snap-chk-key',
             '{}', '2025-01-01T12:00:00Z'
          )",
-        [snap_date.format("%Y-%m-%d").to_string()],
-    )
-    .expect("insert snapshot");
-    drop(conn);
+        &[("snap_date", snap_date_text.as_str())],
+    );
 
     // ── Plain run: SVG written, no text on stdout ──
     let svg_path = temp.path().join("out.svg");
@@ -4560,34 +4099,31 @@ fn cashflow_chart_emits_svg_and_optional_sparkline() {
 
     // ── --forecast: dashed overlay shows up in SVG ──
     // Seed an active forecast in the current month.
-    let conn = Connection::open(&db_path).expect("open db");
-    conn.execute(
-        "INSERT INTO forecast (
-            forecast_id, due_date, description, amount, category_id,
-            account_id, status, recurrence, actor_id, idempotency_key,
-            metadata_json, created_at, updated_at
-         ) VALUES (
-            'fc-in', ?1, 'Salario previsto', '3000.00', NULL,
-            'chk', 'ativo', NULL, 'test-actor', 'fc-in-key',
-            '{}', '2025-01-01T12:00:00Z', '2025-01-01T12:00:00Z'
-         )",
-        [today.format("%Y-%m-%d").to_string()],
-    )
-    .expect("insert forecast");
-    conn.execute(
-        "INSERT INTO forecast (
-            forecast_id, due_date, description, amount, category_id,
-            account_id, status, recurrence, actor_id, idempotency_key,
-            metadata_json, created_at, updated_at
-         ) VALUES (
-            'fc-out', ?1, 'Aluguel previsto', '-1500.00', NULL,
-            'chk', 'ativo', NULL, 'test-actor', 'fc-out-key',
-            '{}', '2025-01-01T12:00:00Z', '2025-01-01T12:00:00Z'
-         )",
-        [today.format("%Y-%m-%d").to_string()],
-    )
-    .expect("insert forecast");
-    drop(conn);
+    let today_text = today.format("%Y-%m-%d").to_string();
+    for (forecast_id, description, amount, idempotency_key) in [
+        ("fc-in", "Salario previsto", "3000.00", "fc-in-key"),
+        ("fc-out", "Aluguel previsto", "-1500.00", "fc-out-key"),
+    ] {
+        pg_exec_vars(
+            &cluster,
+            "INSERT INTO forecast (
+                forecast_id, due_date, description, amount, category_id,
+                account_id, status, recurrence, actor_id, idempotency_key,
+                metadata_json, created_at, updated_at
+             ) VALUES (
+                :'forecast_id', :'today', :'description', :'amount', NULL,
+                'chk', 'ativo', NULL, 'test-actor', :'idempotency_key',
+                '{}', '2025-01-01T12:00:00Z', '2025-01-01T12:00:00Z'
+             )",
+            &[
+                ("forecast_id", forecast_id),
+                ("today", today_text.as_str()),
+                ("description", description),
+                ("amount", amount),
+                ("idempotency_key", idempotency_key),
+            ],
+        );
+    }
 
     let svg_path3 = temp.path().join("out3.svg");
     envs(
@@ -4682,7 +4218,7 @@ fn cashflow_chart_is_accrual_includes_card_swipes() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let _cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     // Only a credit card — no checking account, no snapshots.
     envs(
@@ -4758,7 +4294,7 @@ fn forecast_refresh_installments_materialises_remaining_parcelas() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     envs(
         cargo_bin()
@@ -4824,25 +4360,16 @@ fn forecast_refresh_installments_materialises_remaining_parcelas() {
     assert_eq!(report["templates_upserted"].as_u64(), Some(1));
     assert_eq!(report["forecasts_upserted"].as_u64(), Some(9));
 
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(&db_path).expect("open db");
-    let tpl_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM forecast_template WHERE kind = 'installment'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("count templates");
+    let tpl_count = pg_count(
+        &cluster,
+        "SELECT COUNT(*) FROM forecast_template WHERE kind = 'installment'",
+    );
     assert_eq!(tpl_count, 1);
-    let fc_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM forecast WHERE template_id IS NOT NULL",
-            [],
-            |r| r.get(0),
-        )
-        .expect("count forecasts");
+    let fc_count = pg_count(
+        &cluster,
+        "SELECT COUNT(*) FROM forecast WHERE template_id IS NOT NULL",
+    );
     assert_eq!(fc_count, 9, "9 remaining parcelas (4..=12)");
-    drop(conn);
 
     // Second run — idempotent: same counts, no duplicates.
     envs(
@@ -4855,18 +4382,12 @@ fn forecast_refresh_installments_materialises_remaining_parcelas() {
     )
     .assert()
     .success();
-    let conn = Connection::open(&db_path).expect("open db");
-    let tpl_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM forecast_template", [], |r| r.get(0))
-        .expect("count templates");
+    let tpl_count = pg_count(&cluster, "SELECT COUNT(*) FROM forecast_template");
     assert_eq!(tpl_count, 1, "second run must not duplicate templates");
-    let fc_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM forecast WHERE template_id IS NOT NULL",
-            [],
-            |r| r.get(0),
-        )
-        .expect("count forecasts");
+    let fc_count = pg_count(
+        &cluster,
+        "SELECT COUNT(*) FROM forecast WHERE template_id IS NOT NULL",
+    );
     assert_eq!(fc_count, 9, "second run must not duplicate forecasts");
 }
 
@@ -4880,7 +4401,7 @@ fn forecast_refresh_collapses_duplicate_template_from_id_drift() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     envs(
         cargo_bin()
@@ -4939,17 +4460,13 @@ fn forecast_refresh_collapses_duplicate_template_from_id_drift() {
     // Simulate id drift: clone the template under a *new* id with the *same*
     // natural identity (account + base description + total) and a later
     // created_at, plus two active forecasts hanging off it.
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(&db_path).expect("open db");
-    let original_id: String = conn
-        .query_row(
-            "SELECT template_id FROM forecast_template WHERE kind = 'installment'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("original template id");
+    let original_id = pg_text(
+        &cluster,
+        "SELECT template_id FROM forecast_template WHERE kind = 'installment'",
+    );
     assert!(original_id.starts_with("installment-"));
-    conn.execute_batch(&format!(
+    pg_exec_vars(
+        &cluster,
         "INSERT INTO forecast_template
            (template_id, kind, description, merchant_pattern, category_id, account_id, amount,
             amount_lower, amount_upper, cadence, next_due_day, start_date, end_date, remaining_count,
@@ -4958,8 +4475,8 @@ fn forecast_refresh_collapses_duplicate_template_from_id_drift() {
             amount, amount_lower, amount_upper, cadence, next_due_day, start_date, end_date,
             remaining_count, source, confidence, 'ativo', metadata_json, actor_id,
             'forecast-template-installment-drifted-dupe',
-            datetime(created_at, '+1 hour'), datetime(updated_at, '+1 hour')
-         FROM forecast_template WHERE template_id = '{original_id}';
+            created_at + INTERVAL '1 hour', updated_at + INTERVAL '1 hour'
+         FROM forecast_template WHERE template_id = :'original_id';
 
          INSERT INTO forecast
            (forecast_id, due_date, description, amount, category_id, account_id, status, recurrence,
@@ -4968,19 +4485,15 @@ fn forecast_refresh_collapses_duplicate_template_from_id_drift() {
          SELECT 'dupe-' || forecast_id, due_date, description, amount, category_id, account_id, 'ativo',
             recurrence, actor_id, 'idem-dupe-' || forecast_id, metadata_json, created_at, updated_at,
             'installment-drifted-dupe', realized_transaction_id, realized_at
-         FROM forecast WHERE template_id = '{original_id}' LIMIT 2;"
-    ))
-    .expect("seed drifted duplicate");
+         FROM forecast WHERE template_id = :'original_id' LIMIT 2;",
+        &[("original_id", original_id.as_str())],
+    );
 
-    let installment_templates: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM forecast_template WHERE kind = 'installment'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("count installment templates");
+    let installment_templates = pg_count(
+        &cluster,
+        "SELECT COUNT(*) FROM forecast_template WHERE kind = 'installment'",
+    );
     assert_eq!(installment_templates, 2, "duplicate seeded");
-    drop(conn);
 
     // Full refresh must self-heal.
     let stdout = envs(
@@ -4999,39 +4512,26 @@ fn forecast_refresh_collapses_duplicate_template_from_id_drift() {
         "refresh report must record the dedup"
     );
 
-    let conn = Connection::open(&db_path).expect("open db");
-    let original_status: String = conn
-        .query_row(
-            "SELECT status FROM forecast_template WHERE template_id = ?1",
-            [&original_id],
-            |r| r.get(0),
-        )
-        .expect("original status");
+    let original_status = pg_text_vars(
+        &cluster,
+        "SELECT status FROM forecast_template WHERE template_id = :'original_id'",
+        &[("original_id", original_id.as_str())],
+    );
     assert_eq!(original_status, "ativo", "canonical (oldest) stays active");
-    let dupe_status: String = conn
-        .query_row(
-            "SELECT status FROM forecast_template WHERE template_id = 'installment-drifted-dupe'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("dupe status");
+    let dupe_status = pg_text(
+        &cluster,
+        "SELECT status FROM forecast_template WHERE template_id = 'installment-drifted-dupe'",
+    );
     assert_eq!(dupe_status, "descartado", "younger duplicate demoted");
-    let active_dupe_forecasts: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM forecast WHERE template_id = 'installment-drifted-dupe' \
-             AND status = 'ativo'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("count active dupe forecasts");
+    let active_dupe_forecasts = pg_count(
+        &cluster,
+        "SELECT COUNT(*) FROM forecast WHERE template_id = 'installment-drifted-dupe' AND status = 'ativo'",
+    );
     assert_eq!(active_dupe_forecasts, 0, "dupe forecasts deactivated");
-    let active_installment_templates: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM forecast_template WHERE kind = 'installment' AND status = 'ativo'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("count active installment templates");
+    let active_installment_templates = pg_count(
+        &cluster,
+        "SELECT COUNT(*) FROM forecast_template WHERE kind = 'installment' AND status = 'ativo'",
+    );
     assert_eq!(
         active_installment_templates, 1,
         "exactly one active template per identity"
@@ -5065,7 +4565,7 @@ fn forecast_suggest_accept_dismiss_subscription_round_trip() {
     let temp = TempDir::new().expect("tempdir");
     let config_dir = temp.path().join("config");
     let data_dir = temp.path().join("data");
-    setup_local_auth_migrate(&config_dir, &data_dir);
+    let cluster = setup_postgres_auth_migrate(&config_dir, &data_dir);
 
     envs(
         cargo_bin()
@@ -5180,25 +4680,18 @@ fn forecast_suggest_accept_dismiss_subscription_round_trip() {
     .assert()
     .success();
 
-    let db_path = data_dir.join("phai.local.db");
-    let conn = Connection::open(&db_path).expect("open db");
-    let status: String = conn
-        .query_row(
-            "SELECT status FROM forecast_template WHERE template_id = ?1",
-            [&template_id],
-            |r| r.get(0),
-        )
-        .expect("read status");
+    let status = pg_text_vars(
+        &cluster,
+        "SELECT status FROM forecast_template WHERE template_id = :'template_id'",
+        &[("template_id", template_id.as_str())],
+    );
     assert_eq!(status, "ativo");
-    let fc_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM forecast WHERE template_id = ?1",
-            [&template_id],
-            |r| r.get(0),
-        )
-        .expect("count forecasts");
+    let fc_count = pg_count_vars(
+        &cluster,
+        "SELECT COUNT(*) FROM forecast WHERE template_id = :'template_id'",
+        &[("template_id", template_id.as_str())],
+    );
     assert_eq!(fc_count, 6, "6 forecasts ahead");
-    drop(conn);
 
     // Dismiss a new candidate (we re-seed a different merchant first so we
     // have a proposto to dismiss).
@@ -5265,14 +4758,11 @@ fn forecast_suggest_accept_dismiss_subscription_round_trip() {
     .assert()
     .success();
 
-    let conn = Connection::open(&db_path).expect("open db");
-    let gym_status: String = conn
-        .query_row(
-            "SELECT status FROM forecast_template WHERE template_id = ?1",
-            [&gym_id],
-            |r| r.get(0),
-        )
-        .expect("read status");
+    let gym_status = pg_text_vars(
+        &cluster,
+        "SELECT status FROM forecast_template WHERE template_id = :'gym_id'",
+        &[("gym_id", gym_id.as_str())],
+    );
     assert_eq!(gym_status, "descartado");
 
     // A subsequent suggest must NOT re-propose the dismissed merchant.
