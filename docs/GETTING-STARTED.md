@@ -29,11 +29,15 @@ curl -fsSL https://raw.githubusercontent.com/phai-run/phai/main/install.sh \
 
 After install the binary self-updates: it checks GitHub Releases at most **once every 24h**, downloads, verifies SHA-256, atomically replaces itself, and re-execs your command. Set `FINANCE_OS_NO_AUTO_UPDATE=1` to opt out.
 
-## First run (local SQLite backend — recommended start)
+## First run
+
+phai stores everything in Postgres. Create a database, then point phai at it with
+`--database-url` (or `PHAI_DATABASE_URL`); the password is masked in every output.
 
 ```bash
-# 1. Initialize
-phai auth setup --backend local --actor-id "$USER"
+# 1. Initialize (a Postgres database you own)
+createdb phai
+phai auth setup --actor-id "$USER" --database-url "postgres://$USER@localhost:5432/phai"
 phai admin migrate
 
 # 2. Configure Pluggy credentials
@@ -50,28 +54,9 @@ phai report card-summary
 phai report monthly-spend
 ```
 
-Data lives in `~/Library/Application Support/finance-os/finance-os.db` (macOS) or `~/.config/finance-os/finance-os.db` (Linux). Override with `FINANCE_OS_DATA_DIR`.
-
-## First run (BigQuery backend)
-
-Use this when you want the same dataset on multiple devices.
-
-```bash
-# 1. In GCP: create a project + dataset (e.g. phai), create a service account
-#    with BigQuery Data Editor + Job User, download its JSON key.
-
-# 2. Tell phai
-phai auth setup \
-  --backend bigquery \
-  --actor-id "$USER" \
-  --project-id your-gcp-project \
-  --dataset-id phai \
-  --service-account-path /path/to/sa.json
-
-# 3. Migrate + sync (same as local)
-phai admin migrate
-phai sync pluggy --pluggy-config pluggy-config.json
-```
+To share the data with another device, see "Activate on another machine" in the
+[README](../README.md). An off-site copy on Neon is described in
+[runbooks/neon-failover.md](runbooks/neon-failover.md).
 
 ## Quick mental model
 
@@ -142,7 +127,7 @@ Bad messages are reverted; this is the only ceremony around release.
 |---|---|
 | Add a CLI subcommand | `crates/phai-cli/src/main.rs` |
 | Add or change a report | `crates/phai-core/src/storage/mod.rs` (trait) + `crates/phai-cli/src/human_format.rs` (presentation) |
-| Add a migration | `schema/sqlite/NNN_*.sql` **and** `schema/bigquery/NNN_*.sql`; register in `crates/phai-core/src/migrations.rs` |
+| Add a migration | `schema/postgres/NNN_*.sql`, idempotent; register in `crates/phai-core/src/migrations.rs` |
 | Understand the storage trait | `crates/phai-core/src/storage/mod.rs` + [ABSTRACTIONS.md §FinanceStore](ABSTRACTIONS.md#the-storage-trait--financestore) |
 | Understand Pluggy plumbing | `crates/phai-core/src/pluggy.rs` |
 | Understand splits | `crates/phai-core/src/splits.rs` + `split_payload.rs` |
