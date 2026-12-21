@@ -18,10 +18,17 @@ The scripts and systemd units live in [`ops/household/`](../../ops/household/).
 
 A failed push leaves the previous Neon copy whole, since the restore is one transaction. The
 Neon URL lives in `/etc/phai/neon-push.env` (`NEON_URL=...`, root, mode 600), never in the
-repository.
+repository. The unit environment may also set `SOURCE_URL=...` (a full source connection URL)
+and `SOURCE_DB=...` (the local database name used when `SOURCE_URL` is unset, default `phai`).
+When `SOURCE_URL` is set, the script uses it directly for the guard query and `pg_dump`; when
+it is unset, the script keeps the server's `runuser -u postgres` peer-authenticated path.
+Both variables come from the unit environment, never from `.env.local`.
 
-**The push guard.** Before each push, `phai-neon-push` compares the newest write on each side
-(the latest `audit_log.event_timestamp`, `transactions.updated_at` and `forecast.updated_at`).
+**The push guard.** Before each push, `phai-neon-push` refuses with a non-zero exit (code 2)
+when the source and destination are the same database, including the same server and database
+reached through different URL credentials or query parameters, so a misconfigured push cannot
+overwrite the primary. It then compares the newest write on each side (the latest
+`audit_log.event_timestamp`, `transactions.updated_at` and `forecast.updated_at`).
 If Neon holds a newer write, the installs have been writing to Neon, and a push would erase
 those writes. The script then refuses with exit code 3, and the failure alert fires every hour
 until the failback below is done.
