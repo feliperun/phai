@@ -518,7 +518,9 @@ mod tests {
                             .map(|c| match c {
                                 Cell::Empty => json!(""),
                                 Cell::Text(t) | Cell::Formula(t) => json!(t),
-                                Cell::Number(n) => serde_json::from_str(&n.to_string()).unwrap(),
+                                Cell::Number(n) => {
+                                    serde_json::from_str(&n.normalize().to_string()).unwrap()
+                                }
                             })
                             .collect()
                     })

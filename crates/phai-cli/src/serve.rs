@@ -6203,7 +6203,7 @@ mod tests {
                 .metadata_json
                 .get("realized_amount")
                 .and_then(|value| value.as_str()),
-            Some("-12.5")
+            Some("-12.50")
         );
     }
 
