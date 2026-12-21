@@ -148,17 +148,6 @@ fn bridge_identity_response(config: &AppConfig) -> BridgeIdentityResponse {
                 config.dataset_id.as_deref().unwrap_or("")
             ),
         ),
-        BackendKind::Local => (
-            "local",
-            format!(
-                "local:{}",
-                config
-                    .local_db_path
-                    .as_ref()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_default()
-            ),
-        ),
         BackendKind::Postgres => (
             "postgres",
             format!(
@@ -2839,7 +2828,6 @@ fn persist_activation(paths: &ConfigPaths, invite: &phai_core::Invite) -> Result
     config.dataset_id = Some(invite.dataset_id.clone());
     config.actor_id = invite.actor_id.clone();
     config.service_account_path = Some(sa_path);
-    config.local_db_path = None;
     config.save(paths)?;
     Ok(config)
 }
@@ -4470,7 +4458,6 @@ mod tests {
             config_dir: dir.to_path_buf(),
             data_dir: dir.to_path_buf(),
             config_file: dir.join("config.toml"),
-            local_db_file: dir.join("phai.local.db"),
         }
     }
 
@@ -4696,7 +4683,6 @@ mod tests {
         assert_eq!(config.project_id.as_deref(), Some("demo-proj"));
         assert_eq!(config.dataset_id.as_deref(), Some("phai"));
         assert_eq!(config.actor_id, "esposa");
-        assert!(config.local_db_path.is_none());
 
         let sa_path = tmp.path().join("service-account.json");
         assert!(sa_path.exists(), "service account key must be written");

@@ -18,7 +18,6 @@ use rust_decimal::Decimal;
 use std::collections::BTreeSet;
 
 pub mod bigquery;
-pub mod local;
 pub mod postgres;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -398,7 +397,6 @@ pub async fn open_store(config: &AppConfig) -> Result<Box<dyn FinanceStore>> {
         BackendKind::Bigquery => Ok(Box::new(
             bigquery::BigQueryStore::new(config.clone()).await?,
         )),
-        BackendKind::Local => Ok(Box::new(local::LocalStore::new(config.clone())?)),
         BackendKind::Postgres => {
             let url = config
                 .effective_database_url()

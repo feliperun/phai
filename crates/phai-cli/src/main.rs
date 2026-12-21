@@ -264,8 +264,6 @@ struct AuthSetupArgs {
     dataset_id: Option<String>,
     #[arg(long)]
     service_account_path: Option<PathBuf>,
-    #[arg(long)]
-    local_db_path: Option<PathBuf>,
     /// Postgres connection URL (password is masked in all output).
     #[arg(long)]
     database_url: Option<String>,
@@ -2207,7 +2205,6 @@ impl CardsArgs {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum BackendArg {
-    Local,
     Bigquery,
     Postgres,
 }
@@ -2215,7 +2212,6 @@ enum BackendArg {
 impl From<BackendArg> for BackendKind {
     fn from(value: BackendArg) -> Self {
         match value {
-            BackendArg::Local => BackendKind::Local,
             BackendArg::Bigquery => BackendKind::Bigquery,
             BackendArg::Postgres => BackendKind::Postgres,
         }
@@ -3377,37 +3373,13 @@ async fn auth_setup(args: AuthSetupArgs) -> Result<()> {
     config.project_id = args.project_id;
     config.dataset_id = args.dataset_id;
     config.service_account_path = args.service_account_path;
-    config.local_db_path = match (&config.backend, &args.local_db_path) {
-        // Explicit flag always wins.
-        (_, Some(p)) => Some(p.clone()),
-        // Switching to BigQuery: clear any residual local_db_path so it
-        // doesn't diverge silently from the remote store.
-        (phai_core::config::BackendKind::Bigquery, None) => {
-            if config.local_db_path.is_some() {
-                eprintln!("aviso: local_db_path removido — não necessário com backend bigquery");
-            }
-            None
-        }
-        // Switching to Postgres: the same applies to the SQLite file.
-        (phai_core::config::BackendKind::Postgres, None) => {
-            if config.local_db_path.is_some() {
-                eprintln!("aviso: local_db_path removido — não necessário com backend postgres");
-            }
-            None
-        }
-        // Local backend: keep whatever was set (or None for a fresh install).
-        (phai_core::config::BackendKind::Local, None) => config.local_db_path.clone(),
-    };
     config.database_url = match (&config.backend, args.database_url) {
         // Explicit flag always wins.
         (_, Some(url)) => Some(url),
         // Postgres: keep whatever URL was already configured.
         (phai_core::config::BackendKind::Postgres, None) => config.database_url.clone(),
-        // Other backends do not use a database URL; drop any stale value.
-        (
-            phai_core::config::BackendKind::Local | phai_core::config::BackendKind::Bigquery,
-            None,
-        ) => None,
+        // BigQuery does not use a database URL; drop any stale value.
+        (phai_core::config::BackendKind::Bigquery, None) => None,
     };
     config.pluggy_start_date = args.pluggy_start_date.or(config.pluggy_start_date.clone());
     config.save(&paths)?;
@@ -3415,9 +3387,6 @@ async fn auth_setup(args: AuthSetupArgs) -> Result<()> {
     println!("Configuração salva em {}", paths.config_file.display());
     println!("backend: {:?}", config.backend);
     println!("actor_id: {}", config.actor_id);
-    if let Some(db_path) = &config.local_db_path {
-        println!("local_db: {}", db_path.display());
-    }
     if matches!(config.backend, BackendKind::Postgres) {
         if let Some(url) = config.masked_database_url() {
             println!("database_url: {url}");

@@ -39,7 +39,6 @@ assert_cmd.workspace = true
 async-trait.workspace = true
 phai-core = { path = "../phai-core", features = ["test-support"] }
 predicates.workspace = true
-rusqlite.workspace = true
 rust_decimal_macros = "1.36"
 serial_test.workspace = true
 tempfile.workspace = true
