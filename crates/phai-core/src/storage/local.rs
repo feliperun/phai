@@ -337,6 +337,21 @@ impl FinanceStore for LocalStore {
         Ok(())
     }
 
+    async fn read_cnpj_cache(
+        &self,
+        _cnpj: &str,
+    ) -> Result<Option<Option<crate::enrichment::types::CnpjInfo>>> {
+        bail!("cnpj_cache exige Postgres")
+    }
+
+    async fn write_cnpj_cache(
+        &self,
+        _cnpj: &str,
+        _info: Option<&crate::enrichment::types::CnpjInfo>,
+    ) -> Result<()> {
+        bail!("cnpj_cache exige Postgres")
+    }
+
     async fn upsert_accounts(&self, rows: &[AccountRecord]) -> Result<usize> {
         if rows.is_empty() {
             return Ok(0);

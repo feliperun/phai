@@ -1,4 +1,5 @@
 use crate::config::{AppConfig, BackendKind};
+use crate::enrichment::types::CnpjInfo;
 use crate::models::{
     AccountRecord, AccountSnapshotRecord, AuditEvent, BudgetStatusRow, CardClosedTransactionRow,
     CardSummaryRow, CashflowRow, CategoryBudgetRecord, CategoryRecord, CheckingBalance,
@@ -379,6 +380,17 @@ pub trait FinanceStore {
     /// Used by the batch replication command to find candidates that may
     /// benefit from [`find_anatomy_donors`].
     async fn replicable_anatomy_candidates(&self, limit: usize) -> Result<Vec<TransactionRecord>>;
+
+    /// Read one `cnpj_cache` entry. `Ok(None)` is a miss (or stale entry);
+    /// `Ok(Some(None))` is a cached 404 and `Ok(Some(Some(info)))` a hit.
+    async fn read_cnpj_cache(&self, _cnpj: &str) -> Result<Option<Option<CnpjInfo>>> {
+        Err(anyhow!("cnpj_cache exige Postgres"))
+    }
+
+    /// Write one `cnpj_cache` entry, including a cached 404 (`None`).
+    async fn write_cnpj_cache(&self, _cnpj: &str, _info: Option<&CnpjInfo>) -> Result<()> {
+        Err(anyhow!("cnpj_cache exige Postgres"))
+    }
 }
 
 pub async fn open_store(config: &AppConfig) -> Result<Box<dyn FinanceStore>> {

@@ -1,4 +1,5 @@
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use phai_core::enrichment::types::CnpjInfo;
 use phai_core::models::{
     AccountRecord, AccountSnapshotRecord, AuditEvent, CategoryBudgetRecord, CategoryRecord,
     ForecastRecord, ForecastTemplateRecord, PlanChangeRecord, PlanScenarioRecord, RuleRecord,
@@ -1984,4 +1985,54 @@ async fn postgres_splits_candidates_and_item_prices() {
     assert!(store.item_prices("", None).await.unwrap().is_empty());
     let candidates = store.split_candidates(day(2026, 2, 1)).await.unwrap();
     assert!(candidates.iter().any(|row| row.transaction_id == "tx-a"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial]
+async fn postgres_store_cnpj_cache_found_and_not_found() {
+    let (_cluster, store) = setup().await;
+
+    let found = CnpjInfo {
+        cnpj: "12345678000190".to_string(),
+        razao_social: "Empresa Exemplo Ltda".to_string(),
+        nome_fantasia: Some("Exemplo".to_string()),
+        cnae_fiscal: 5611201,
+        cnae_descricao: "Restaurantes".to_string(),
+        cnaes_secundarios: vec![(5611202, "Serviços de alimentação".to_string())],
+    };
+    store
+        .write_cnpj_cache("12345678000190", Some(&found))
+        .await
+        .unwrap();
+    store
+        .write_cnpj_cache("00000000000191", None)
+        .await
+        .unwrap();
+
+    let hit = store
+        .read_cnpj_cache("12345678000190")
+        .await
+        .unwrap()
+        .expect("found entry present")
+        .expect("found entry has data");
+    assert_eq!(hit.cnpj, "12345678000190");
+    assert_eq!(hit.razao_social, "Empresa Exemplo Ltda");
+    assert_eq!(hit.nome_fantasia.as_deref(), Some("Exemplo"));
+    assert_eq!(hit.cnae_fiscal, 5611201);
+    assert_eq!(hit.cnae_descricao, "Restaurantes");
+    assert_eq!(
+        hit.cnaes_secundarios,
+        vec![(5611202, "Serviços de alimentação".to_string())]
+    );
+
+    let cached_404 = store.read_cnpj_cache("00000000000191").await.unwrap();
+    assert!(
+        matches!(cached_404, Some(None)),
+        "cached 404 must read back as Some(None)"
+    );
+    assert!(store
+        .read_cnpj_cache("99999999000191")
+        .await
+        .unwrap()
+        .is_none());
 }

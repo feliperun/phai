@@ -1,4 +1,5 @@
 use super::{validate_table_name, FinanceStore, TransactionAnatomyPatch};
+use crate::enrichment::types::CnpjInfo;
 use crate::models::{
     AccountRecord, AccountSnapshotRecord, AuditEvent, BudgetStatusRow, CardClosedTransactionRow,
     CardSummaryRow, CashflowRow, CategoryBudgetRecord, CategoryRecord, CheckingBalance,
@@ -12,7 +13,7 @@ use crate::splits::{
 };
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
-use chrono::{Datelike, Days, NaiveDate, Utc};
+use chrono::{Datelike, Days, Duration, NaiveDate, Utc};
 use deadpool_postgres::{Manager, Pool};
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
@@ -498,6 +499,63 @@ impl FinanceStore for PostgresStore {
                 &[&version, &Utc::now()],
             )
             .await?;
+        Ok(())
+    }
+
+    async fn read_cnpj_cache(&self, cnpj: &str) -> Result<Option<Option<CnpjInfo>>> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "
+                SELECT found, data_json, fetched_at
+                FROM cnpj_cache
+                WHERE cnpj = $1
+                ",
+                &[&cnpj],
+            )
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let found: bool = row.try_get(0)?;
+        let data_json: Option<Value> = row.try_get(1)?;
+        let fetched_at: chrono::DateTime<Utc> = row.try_get(2)?;
+        if Utc::now() - fetched_at > Duration::days(30) {
+            return Ok(None);
+        }
+        if !found {
+            return Ok(Some(None));
+        }
+        let data = data_json.context("cnpj_cache linha com found=true sem data_json")?;
+        let info: CnpjInfo =
+            serde_json::from_value(data).context("Falha ao parsear cnpj_cache.data_json")?;
+        Ok(Some(Some(info)))
+    }
+
+    async fn write_cnpj_cache(&self, cnpj: &str, info: Option<&CnpjInfo>) -> Result<()> {
+        let (found, data_json) = match info {
+            Some(value) => (
+                true,
+                Some(serde_json::to_value(value).context("Falha ao serializar CnpjInfo")?),
+            ),
+            None => (false, None),
+        };
+        let fetched_at = Utc::now();
+        let client = self.client().await?;
+        client
+            .execute(
+                "
+                INSERT INTO cnpj_cache (cnpj, found, data_json, fetched_at)
+                VALUES ($1, $2, $3, $4)
+                ON CONFLICT (cnpj) DO UPDATE SET
+                    found = EXCLUDED.found,
+                    data_json = EXCLUDED.data_json,
+                    fetched_at = EXCLUDED.fetched_at
+                ",
+                &[&cnpj, &found, &data_json, &fetched_at],
+            )
+            .await
+            .context("Falha ao gravar cnpj_cache")?;
         Ok(())
     }
 

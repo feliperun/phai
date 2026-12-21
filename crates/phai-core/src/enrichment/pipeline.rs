@@ -35,7 +35,6 @@ use chrono::{Datelike, Timelike};
 use moka::future::Cache;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::time::Duration;
 
 const MOKA_CAPACITY: u64 = 50_000;
@@ -49,13 +48,11 @@ const TEMPORAL_CONTEXT_LIMIT: usize = 8;
 const FEW_SHOT_SOURCES: [&str; 2] = ["manual", "enriched:user"];
 
 /// Enrichment pipeline. Owns the moka L1 cache so it is shared across
-/// `run_one` calls within a single CLI invocation. The L2 SQLite cache
-/// lives at `sqlite_path` when available; `None` means BigQuery-only mode
-/// where L2 is skipped and only L1 moka + BrasilAPI are used.
+/// `run_one` calls within a single CLI invocation. The L2 cache lives in
+/// the Postgres `cnpj_cache` table.
 pub struct EnrichmentPipeline {
     pub(crate) http: reqwest::Client,
     pub(crate) moka_cache: Cache<String, Option<CnpjInfo>>,
-    pub(crate) sqlite_path: Option<PathBuf>,
     pub(crate) provider: LlmProvider,
 }
 
@@ -70,7 +67,7 @@ impl EnrichmentPipeline {
 
     /// Construct with an explicit provider (used by tests and CLI
     /// overrides).
-    pub fn with_provider(config: &AppConfig, provider: LlmProvider) -> Result<Self> {
+    pub fn with_provider(_config: &AppConfig, provider: LlmProvider) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
             .build()
@@ -80,12 +77,9 @@ impl EnrichmentPipeline {
             .time_to_live(Duration::from_secs(MOKA_TTL_SECS))
             .time_to_idle(Duration::from_secs(MOKA_TTI_SECS))
             .build();
-        // L2 SQLite cache is optional: absent in BigQuery-only setups.
-        let sqlite_path = config.local_db_path.clone();
         Ok(Self {
             http,
             moka_cache,
-            sqlite_path,
             provider,
         })
     }
@@ -179,22 +173,13 @@ impl EnrichmentPipeline {
         // 1. CNPJ extraction + lookup.
         let cnpj_extracted = extract_cnpj(&tx.metadata_json);
         let cnpj_info = match &cnpj_extracted {
-            Some(cnpj) => {
-                match lookup_cnpj(
-                    &self.http,
-                    &self.moka_cache,
-                    self.sqlite_path.as_deref(),
-                    cnpj,
-                )
-                .await
-                {
-                    Ok(info) => info,
-                    Err(err) => {
-                        eprintln!("aviso: cnpj lookup falhou ({err:#}); seguindo sem cnpj");
-                        None
-                    }
+            Some(cnpj) => match lookup_cnpj(&self.http, &self.moka_cache, store, cnpj).await {
+                Ok(info) => info,
+                Err(err) => {
+                    eprintln!("aviso: cnpj lookup falhou ({err:#}); seguindo sem cnpj");
+                    None
                 }
-            }
+            },
             None => None,
         };
 
@@ -868,6 +853,12 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(transaction_id.to_string());
+            Ok(())
+        }
+        async fn read_cnpj_cache(&self, _cnpj: &str) -> Result<Option<Option<CnpjInfo>>> {
+            Ok(None)
+        }
+        async fn write_cnpj_cache(&self, _cnpj: &str, _info: Option<&CnpjInfo>) -> Result<()> {
             Ok(())
         }
     }
