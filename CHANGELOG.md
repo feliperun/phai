@@ -1,5 +1,16 @@
 # Changelog
 
+## [6.0.0](https://github.com/feliperun/phai/compare/v5.46.1...v6.0.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* Postgres is the only store; SQLite, BigQuery and the importer are gone ([#289](https://github.com/feliperun/phai/issues/289))
+
+### Features
+
+* Postgres is the only store; SQLite, BigQuery and the importer are gone ([#289](https://github.com/feliperun/phai/issues/289)) ([287fa1b](https://github.com/feliperun/phai/commit/287fa1b926b4d81414ed6378c7104e22cdd56415))
+
 ## [5.46.1](https://github.com/feliperun/phai/compare/v5.46.0...v5.46.1) (2026-12-20)
 
 
