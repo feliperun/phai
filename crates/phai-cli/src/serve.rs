@@ -18,6 +18,7 @@ use axum::{
     Json, Router,
 };
 use chrono::{Datelike, NaiveDate, Utc};
+use phai_core::cashflow::{billing_day, BillingCycles};
 use phai_core::idempotency::ensure_forecast_idempotency;
 use phai_core::migrations::run_migrations;
 use phai_core::models::{
@@ -656,7 +657,7 @@ async fn load_transactions_window(
         rows.retain(is_pending_review);
     }
     let accounts = store.get_accounts().await.context("get_accounts")?;
-    let lookup = cash_month_lookup(&accounts);
+    let cycles = BillingCycles::from_accounts(&accounts);
     // Per-transaction tier overrides (ADR-0032) merged onto the seed rows.
     let tier_overrides: std::collections::HashMap<String, String> = store
         .commitment_tier_overrides()
@@ -664,7 +665,7 @@ async fn load_transactions_window(
         .context("commitment_tier_overrides")?
         .into_iter()
         .collect();
-    let mut tx_rows: Vec<TxRow> = tx_rows_with_cash_month(&rows, &lookup)
+    let mut tx_rows: Vec<TxRow> = tx_rows_with_cash_month(&rows, &cycles)
         .into_iter()
         .filter(|row| {
             row.month.as_str() >= cash_from_ref.as_str()
@@ -1637,57 +1638,15 @@ impl TxRow {
     }
 }
 
-/// Parse a `billing_closing_day` / `billing_due_day` value (stored as a string
-/// or a number) from account metadata.
-fn account_billing_day(meta: &Value, key: &str) -> Option<u32> {
-    match meta.get(key)? {
-        Value::String(s) => s.trim().parse::<u32>().ok(),
-        Value::Number(n) => n.as_u64().map(|d| d as u32),
-        _ => None,
-    }
-    .filter(|d| (1..=31).contains(d))
-}
-
-/// `account_id → (is_credit, closing_day, due_day)` for cash_month bucketing.
-fn cash_month_lookup(
-    accounts: &[AccountRecord],
-) -> std::collections::HashMap<String, (bool, Option<u32>, Option<u32>)> {
-    accounts
-        .iter()
-        .map(|a| {
-            (
-                a.account_id.clone(),
-                (
-                    a.account_type == "credit",
-                    account_billing_day(&a.metadata_json, "billing_closing_day"),
-                    account_billing_day(&a.metadata_json, "billing_due_day"),
-                ),
-            )
-        })
-        .collect()
-}
-
 /// Build the web transaction rows, overriding `month` with the canonical
 /// `cash_month` so a card purchase appears under the month its bill is paid
 /// (the family cash-flow view — see ADR-0025). Falls back to the posting month
 /// when the account is unknown.
-fn tx_rows_with_cash_month(
-    rows: &[TransactionRecord],
-    lookup: &std::collections::HashMap<String, (bool, Option<u32>, Option<u32>)>,
-) -> Vec<TxRow> {
+fn tx_rows_with_cash_month(rows: &[TransactionRecord], cycles: &BillingCycles) -> Vec<TxRow> {
     rows.iter()
         .map(|row| {
             let mut tr = TxRow::from_record(row);
-            if let Some((is_credit, closing, due)) =
-                row.account_id.as_deref().and_then(|id| lookup.get(id))
-            {
-                tr.month = phai_core::cashflow::cash_month_for(
-                    row.transaction_date,
-                    *is_credit,
-                    *closing,
-                    *due,
-                );
-            }
+            tr.month = cycles.cash_month(row.account_id.as_deref(), row.transaction_date);
             tr
         })
         .collect()
@@ -1830,7 +1789,7 @@ fn card_credit_meta(account: &AccountRecord) -> CardCreditMeta {
         .pointer("/raw/creditData/availableCreditLimit")
         .and_then(serde_json::Value::as_f64);
     CardCreditMeta {
-        due_day: account_billing_day(&account.metadata_json, "billing_due_day"),
+        due_day: billing_day(&account.metadata_json, "billing_due_day"),
         credit_limit,
         used_amount: match (credit_limit, available) {
             (Some(c), Some(av)) => Some(c - av),
@@ -1939,22 +1898,16 @@ async fn card_installments_by_account_for_cash_month(
     // ofx-shadowed-by-pluggy rows are already dropped by v_transactions_reportable
     // (migration 038 / ADR-0026); no Rust-side dedup needed here.
 
-    let lookup = cash_month_lookup(accounts);
+    let cycles = BillingCycles::from_accounts(accounts);
     let mut by_account: std::collections::HashMap<String, Vec<CardInstallmentApiRow>> =
         std::collections::HashMap::new();
     for row in &rows {
         let Some(account_id) = row.account_id.as_deref() else {
             continue;
         };
-        let Some((is_credit, closing, due)) = lookup.get(account_id) else {
-            continue;
-        };
-        if !*is_credit {
-            continue;
-        }
-        let cash_month =
-            phai_core::cashflow::cash_month_for(row.transaction_date, *is_credit, *closing, *due);
-        if cash_month != month_ref {
+        if !cycles.is_credit_card(account_id)
+            || cycles.cash_month(Some(account_id), row.transaction_date) != month_ref
+        {
             continue;
         }
         let Some(installment) = card_installment_api_row(row) else {
@@ -2524,9 +2477,9 @@ async fn get_review_queue(
         }
         match resp_rx.await {
             Ok(Ok(rows)) => {
-                let lookup = cash_month_lookup(&accounts);
+                let cycles = BillingCycles::from_accounts(&accounts);
                 Ok(ReviewQueueResponse {
-                    rows: tx_rows_with_cash_month(&rows, &lookup),
+                    rows: tx_rows_with_cash_month(&rows, &cycles),
                 })
             }
             Ok(Err(e)) => Err(internal_error(e)),
@@ -4818,8 +4771,8 @@ mod tests {
         // 2026-04-28 (day 28 > closing 3) closes in the May cycle, due May 10.
         rec.transaction_date = NaiveDate::from_ymd_opt(2026, 4, 28).unwrap();
 
-        let lookup = cash_month_lookup(&[card]);
-        let rows = tx_rows_with_cash_month(&[rec], &lookup);
+        let cycles = BillingCycles::from_accounts(&[card]);
+        let rows = tx_rows_with_cash_month(&[rec], &cycles);
         assert_eq!(rows[0].month, "2026-05");
     }
 
@@ -4828,8 +4781,8 @@ mod tests {
     fn tx_rows_keep_posting_month_for_non_card() {
         let checking = sample_account("acc-1", "Checking", "me");
         let rec = sample_record(); // dated 2026-03-15 on acc-1
-        let lookup = cash_month_lookup(&[checking]);
-        let rows = tx_rows_with_cash_month(&[rec], &lookup);
+        let cycles = BillingCycles::from_accounts(&[checking]);
+        let rows = tx_rows_with_cash_month(&[rec], &cycles);
         assert_eq!(rows[0].month, "2026-03");
     }
 
