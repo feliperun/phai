@@ -36,7 +36,7 @@ export const TierBadge = ({
 	return (
 		<span
 			className="mono"
-			title={`tier: ${label}`}
+			title={`despesa ${label}`}
 			style={{
 				display: "inline-flex",
 				alignItems: "center",

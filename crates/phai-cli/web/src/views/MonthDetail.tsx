@@ -1,6 +1,6 @@
 import { queryDb } from "@livestore/livestore";
 import { useStore, useQuery, useClientDocument } from "@livestore/react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { events, tables } from "../livestore/schema";
 import {
@@ -11,7 +11,9 @@ import {
 } from "../lib/derivations";
 import { formatMoneyNumber, isNegative, sumAmounts } from "../lib/format";
 import { useDebounce } from "../hooks/useDebounce";
+import { boardForecasts, categoryYear } from "../lib/categoryYear";
 import { CategoryTreemap } from "./categorias/CategoryTreemap";
+import { CategoryYearTable } from "./categorias/CategoryYearTable";
 import { TransactionModal } from "../components/TransactionModal";
 import type { ChartMonthView, ForecastView } from "./types";
 import { FilterBar, FilterSummary } from "./month/MonthFilters";
@@ -54,12 +56,19 @@ interface ReviewPatch {
 
 export const MonthDetail = ({
 	month,
+	months,
+	currentMonth,
 	chart,
 	forecasts,
+	onSelectMonth,
 }: {
 	month: string;
+	/** Months of the year table, oldest first. */
+	months: ReadonlyArray<string>;
+	currentMonth: string;
 	chart: ChartMonthView | null;
 	forecasts: ForecastView[];
+	onSelectMonth: (month: string) => void;
 }) => {
 	const { store } = useStore();
 	const [ui, setUi] = useClientDocument(tables.ui);
@@ -104,6 +113,29 @@ export const MonthDetail = ({
 					accountLabel: accountById.get(t.accountId)?.label || t.accountId,
 				})),
 		[txRows, month, accountById, overlayById],
+	);
+
+	// ── The year by category, and the category it opens below ────────────
+	const year = useMemo(
+		() => categoryYear(txRows, overlayById, months, currentMonth),
+		[txRows, overlayById, months, currentMonth],
+	);
+	const [focus, setFocus] = useState<{ category: string | null } | null>(null);
+	const detailRef = useRef<HTMLDivElement>(null);
+	const handlePick = useCallback(
+		(pickedMonth: string, category: string | null) => {
+			onSelectMonth(pickedMonth);
+			setFocus({ category });
+			if (category != null) {
+				detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+			}
+		},
+		[onSelectMonth],
+	);
+	const isFuture = chart?.isFuture === 1;
+	const monthForecasts = useMemo(
+		() => boardForecasts(forecasts, isFuture),
+		[forecasts, isFuture],
 	);
 
 	// ── Debounced text filter ───────────────────────────────────────────
@@ -226,14 +258,22 @@ export const MonthDetail = ({
 
 	return (
 		<div style={{ paddingBottom: 80 }}>
-			{/* ── Month header (the numeric synthesis lives in the sticky hero) ── */}
-			<MonthSummary
-				month={month}
-				isFuture={chart?.isFuture === 1}
-				forecastCount={forecasts.length}
-				installmentCount={installments.length}
-				installmentSum={installmentSum}
+			<CategoryYearTable
+				year={year}
+				currentMonth={currentMonth}
+				selectedMonth={month}
+				selectedCategory={focus?.category ?? null}
+				onPick={handlePick}
 			/>
+
+			<div ref={detailRef} style={{ scrollMarginTop: 64 }}>
+				<MonthSummary
+					month={month}
+					isFuture={isFuture}
+					installmentCount={installments.length}
+					installmentSum={installmentSum}
+				/>
+			</div>
 
 			{/* ── Filter bar ── */}
 			<FilterBar
@@ -272,7 +312,8 @@ export const MonthDetail = ({
 					overlayMap={overlayById}
 					onEditTx={onEdit}
 					fixedCategories={fixedCategories}
-					forecasts={forecasts}
+					forecasts={monthForecasts}
+					focus={focus}
 				/>
 			</div>
 
@@ -306,82 +347,43 @@ export const MonthDetail = ({
 	);
 };
 
-// ── Month summary strip ────────────────────────────────────────────────────
+// ── Month heading ──────────────────────────────────────────────────────────
+
+const MONTH_LABEL = new Intl.DateTimeFormat("pt-BR", {
+	month: "long",
+	year: "numeric",
+});
 
 const MonthSummary = ({
 	month,
 	isFuture,
-	forecastCount,
 	installmentCount,
 	installmentSum,
 }: {
 	month: string;
 	isFuture: boolean;
-	forecastCount: number;
 	installmentCount: number;
 	installmentSum: number;
 }) => {
-	const monthName = new Date(month + "-15").toLocaleString("en-US", {
-		month: "long",
-		year: "numeric",
-	});
-
+	const [y, m] = month.split("-").map(Number);
+	const label = MONTH_LABEL.format(new Date(y, m - 1, 1));
 	return (
-		<div
-			style={{
-				padding: "18px 0 14px",
-				borderBottom: "1px solid var(--border)",
-				marginBottom: 0,
-			}}
-		>
-			<div
+		<div style={{ padding: "28px 0 10px" }}>
+			<h2
 				style={{
-					display: "flex",
-					alignItems: "baseline",
-					gap: 10,
-					marginBottom: 12,
+					fontFamily: "var(--font-display)",
+					fontSize: "1.3rem",
+					lineHeight: 1.25,
+					margin: "0 0 2px",
 				}}
 			>
-				<h2
-					style={{
-						fontFamily: "var(--font-display)",
-						fontSize: "1.3rem",
-						margin: 0,
-						textTransform: "capitalize",
-					}}
-				>
-					{monthName}
-				</h2>
-				{isFuture && (
-					<span
-						className="mono"
-						style={{
-							fontSize: 11,
-							color: "var(--muted)",
-							border: "1px solid var(--border)",
-							borderRadius: "var(--radius-full)",
-							padding: "1px 8px",
-						}}
-					>
-						forecast
-					</span>
-				)}
-			</div>
-
-			{installmentCount > 0 && (
-				<div
-					className="mono"
-					style={{
-						marginTop: 8,
-						fontSize: 11,
-						color: "var(--amber)",
-					}}
-				>
-					{installmentCount} installment{installmentCount !== 1 ? "s" : ""} ·{" "}
-					{formatMoneyNumber(-installmentSum)} ·{" "}
-					{forecastCount > 0 ? `${forecastCount} forecasts` : ""}
-				</div>
-			)}
+				{label.charAt(0).toUpperCase() + label.slice(1)} por dentro
+			</h2>
+			<p style={{ margin: 0, fontSize: 15, color: "var(--muted)" }}>
+				{isFuture ? "O que está previsto para o mês. " : "O que já saiu no mês. "}
+				{installmentCount > 0 &&
+					`${installmentCount} ${installmentCount === 1 ? "parcela soma" : "parcelas somam"} ${formatMoneyNumber(installmentSum)}.`}
+			</p>
 		</div>
 	);
 };
