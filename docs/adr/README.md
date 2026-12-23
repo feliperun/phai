@@ -80,7 +80,7 @@ proposed → active → superseded
 | [0026](0026-single-view-chain-canonical-source.md) | One deduped view chain is the single source of truth for all reporting | accepted |
 | [0027](0027-mcp-server-read-only-self-exec.md) | MCP server: read-only v1, hand-rolled stdio loop, self-exec tools | active |
 | [0028](0028-launchd-agent-and-launcher-app.md) | `phai serve install`: launchd agent + launcher app, not a daemon | active |
-| [0029](0029-serve-system-daemon-admin-auth.md) | `phai serve install --system`: root LaunchDaemon on port 80 via one admin-auth prompt | active |
+| [0029](0029-serve-system-daemon-admin-auth.md) | `phai serve install --system`: root LaunchDaemon on port 80 via one admin-auth prompt | superseded by [0044](0044-user-agent-daemon.md) |
 | [0030](0030-commitment-tiers.md) | Commitment tiers: a derived controllability axis for planning | proposed |
 | [0031](0031-persisted-planning-overlay.md) | Persisted planning overlay: plan as a first-class layer on the chart | proposed |
 | [0032](0032-per-transaction-tier-override.md) | Per-transaction commitment-tier override via a sparse table | proposed |
@@ -91,10 +91,11 @@ proposed → active → superseded
 | [0037](0037-named-planning-scenarios.md) | Named planning scenarios: persisted what-if deltas over the live forecast baseline | accepted |
 | [0038](0038-unified-sheet.md) | Unified sheet: forecasts and scenario items as inline rows | accepted |
 | [0039](0039-native-desktop-shell.md) | Native macOS desktop shell (Pake/Tauri WKWebView) over the local serve app; COEP require-corp + self-hosted fonts | accepted |
-| [0040](0040-single-production-daemon-port-80.md) | Single production daemon on port 80 | active |
+| [0040](0040-single-production-daemon-port-80.md) | Single production daemon on port 80 | superseded by [0044](0044-user-agent-daemon.md) |
 | [0041](0041-planning-sheet-month-tabs.md) | Planning sheet: one Google Sheets tab per month, edits imported as forecasts | accepted |
 | [0042](0042-postgres-storage-backend.md) | Postgres storage backend as the single end-state database | superseded in part by [0043](0043-postgres-only-persistence.md) |
 | [0043](0043-postgres-only-persistence.md) | Postgres as the single persistence; SQLite and BigQuery removed | active |
+| [0044](0044-user-agent-daemon.md) | One user-level daemon on port 4317, no root | active |
 
 ---
 

@@ -1,6 +1,6 @@
 # ADR-0029: `phai serve install --system` — root LaunchDaemon on port 80 via one admin-auth prompt
 
-- Status: active (extends ADR-0028)
+- Status: superseded by ADR-0044 (extended ADR-0028)
 - Date: 2026-06-15
 
 ## Context

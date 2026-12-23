@@ -48,7 +48,6 @@ mod serve;
 mod serve_assets;
 mod serve_cache;
 mod serve_install;
-mod serve_lock;
 mod sync_notify;
 mod update;
 mod update_state;
@@ -161,8 +160,8 @@ enum Commands {
     Serve {
         #[arg(
             long,
-            default_value_t = 80,
-            help = "porta do servidor web (80 = http://phai.localhost; portas <1024 exigem sudo)"
+            default_value_t = serve_install::DEFAULT_PORT,
+            help = "porta do servidor web"
         )]
         port: u16,
         #[command(subcommand)]
@@ -182,11 +181,10 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum ServeCommand {
-    /// Install a launchd agent (or, with --system, a root daemon) so the web
-    /// app runs at login/boot and stays up.
+    /// Install a launchd agent so the web app runs at login and stays up.
     Install(serve_install::InstallArgs),
-    /// Stop and remove the launchd agent (or, with --system, the root daemon).
-    Uninstall(serve_install::UninstallArgs),
+    /// Stop and remove the launchd agent.
+    Uninstall,
 }
 
 #[derive(Subcommand)]
@@ -3261,7 +3259,7 @@ async fn run_command(command: Option<Commands>) -> Result<()> {
         Some(Commands::Serve { port, command }) => match command {
             None => serve::run(port).await,
             Some(ServeCommand::Install(args)) => serve_install::install(args),
-            Some(ServeCommand::Uninstall(args)) => serve_install::uninstall(args),
+            Some(ServeCommand::Uninstall) => serve_install::uninstall(),
         },
         Some(Commands::Notify { command }) => match command {
             NotifyCommand::Whatsapp(args) => notify_whatsapp(args).await,

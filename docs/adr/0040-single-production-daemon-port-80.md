@@ -2,8 +2,9 @@
 type: ADR
 id: "0040"
 title: "Single production daemon on port 80"
-status: active
+status: superseded
 date: 2026-07-07
+superseded_by: "0044"
 ---
 
 ## Context
