@@ -31,6 +31,7 @@ use std::io::{self, IsTerminal as _, Write as _};
 use std::path::PathBuf;
 use uuid::Uuid;
 
+mod cash_projection;
 mod cashflow_chart;
 mod category_cmd;
 mod enrich;

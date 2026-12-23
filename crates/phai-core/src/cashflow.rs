@@ -11,7 +11,67 @@
 //!   in the current cycle) plus `billing_due_day` (a one-month roll when the due
 //!   day precedes the closing day).
 
+use std::collections::HashMap;
+
 use chrono::{Datelike, NaiveDate};
+use serde_json::Value;
+
+use crate::models::AccountRecord;
+
+/// Billing cycle of every known account, to bucket dated amounts by the month
+/// their cash moves in.
+#[derive(Debug, Clone, Default)]
+pub struct BillingCycles {
+    by_account: HashMap<String, BillingCycle>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BillingCycle {
+    is_credit: bool,
+    closing_day: Option<u32>,
+    due_day: Option<u32>,
+}
+
+impl BillingCycles {
+    pub fn from_accounts(accounts: &[AccountRecord]) -> Self {
+        let by_account = accounts
+            .iter()
+            .map(|a| {
+                let cycle = BillingCycle {
+                    is_credit: a.account_type == "credit",
+                    closing_day: billing_day(&a.metadata_json, "billing_closing_day"),
+                    due_day: billing_day(&a.metadata_json, "billing_due_day"),
+                };
+                (a.account_id.clone(), cycle)
+            })
+            .collect();
+        Self { by_account }
+    }
+
+    pub fn is_credit_card(&self, account_id: &str) -> bool {
+        self.by_account.get(account_id).is_some_and(|c| c.is_credit)
+    }
+
+    /// Cash month (`"%Y-%m"`) of an amount dated `date` on `account_id`. Without
+    /// a known account it is the month of the date itself.
+    pub fn cash_month(&self, account_id: Option<&str>, date: NaiveDate) -> String {
+        match account_id.and_then(|id| self.by_account.get(id)) {
+            Some(c) => cash_month_for(date, c.is_credit, c.closing_day, c.due_day),
+            None => cash_month_for(date, false, None, None),
+        }
+    }
+}
+
+/// Parse a `billing_closing_day` / `billing_due_day` value (stored as a string
+/// or a number) from account metadata.
+pub fn billing_day(metadata: &Value, key: &str) -> Option<u32> {
+    match metadata.get(key)? {
+        Value::String(s) => s.trim().parse::<u32>().ok(),
+        Value::Number(n) => n.as_u64().map(|d| d as u32),
+        _ => None,
+    }
+    .filter(|d| (1..=31).contains(d))
+}
 
 /// Compute the canonical `cash_month` (`"%Y-%m"`) for a transaction.
 ///
