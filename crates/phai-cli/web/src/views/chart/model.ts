@@ -4,13 +4,13 @@ import type { ChartMonthView } from "../types";
 // ── SVG dimensions for the full chart ─────────────────────────────────────
 export const W = 960;
 export const H = 290;
-export const PAD = { top: 12, right: 8, bottom: 68, left: 8 };
-export const innerW = W - PAD.left - PAD.right; // 944
-export const innerH = H - PAD.top - PAD.bottom; // 210
+export const PAD = { top: 12, right: 8, bottom: 40, left: 46 };
+export const innerW = W - PAD.left - PAD.right; // 906
+export const innerH = H - PAD.top - PAD.bottom; // 238
 // Y where bars are rooted (baseline)
-export const BASELINE = PAD.top + innerH; // 222
+export const BASELINE = PAD.top + innerH; // 250
 // Max bar height (bars use 75% of innerH)
-export const BAR_MAX = innerH * 0.75; // ~157.5
+export const BAR_MAX = innerH * 0.75; // ~178.5
 
 export const currentMonthKey = () => {
 	const d = new Date();
@@ -51,12 +51,10 @@ const withScale = (series: {
 	const minBal = Math.min(0, ...balances);
 	const maxBal = Math.max(1, ...balances);
 	const balSpan = maxBal - minBal || 1;
-	const cashMax = Math.max(1, ...balances, ...realIns.map((v, i) => v + fcIns[i]));
-	const cashMin = Math.min(
-		0,
-		...balances,
-		...realOuts.map((v, i) => -(v + fcOuts[i])),
-	);
+	// Income and spend share one upward scale, so a taller spend bar reads as
+	// "spent more than came in". Only a negative balance goes below zero.
+	const cashMax = Math.max(maxBar, ...balances);
+	const cashMin = Math.min(0, ...balances);
 	const cashSpan = cashMax - cashMin || 1;
 	return { ...series, maxBar, expMaxBar, minBal, balSpan, cashMin, cashSpan };
 };
@@ -174,7 +172,7 @@ export function scenarioSliceExtents(
 	for (const m of months) {
 		const d = deltas.get(m.month);
 		if (!d) continue;
-		if (d.extraOut > 0) out.push(-(totalOutOf(m) + d.extraOut));
+		if (d.extraOut > 0) out.push(totalOutOf(m) + d.extraOut);
 		if (d.extraIn > 0) out.push(totalInOf(m) + d.extraIn);
 	}
 	return out;
@@ -250,3 +248,15 @@ export const bh = (v: number, maxBar: number) => (v / maxBar) * BAR_MAX;
 export const cashY = (v: number, min: number, span: number) =>
 	PAD.top + (1 - (v - min) / span) * innerH;
 
+/** Round amounts for the scale lines: about four, always including zero. */
+export function cashTicks(min: number, span: number): number[] {
+	const magnitude = 10 ** Math.floor(Math.log10(span / 4));
+	const step =
+		[1, 2, 5, 10].map((k) => k * magnitude).find((s) => span / s <= 5) ??
+		10 * magnitude;
+	const ticks: number[] = [];
+	for (let t = Math.ceil(min / step); t * step <= min + span; t++) {
+		ticks.push(t * step + 0); // `+ 0` turns -0 into 0
+	}
+	return ticks;
+}

@@ -487,8 +487,8 @@ describe("scenarioSliceExtents", () => {
 			}),
 		];
 		const deltas = new Map([["2026-07", { extraOut: 300, extraIn: 150 }]]);
-		// Expense extremity: -(500+500+300) = -1300; income: 2000+150 = 2150.
-		expect(scenarioSliceExtents(base, deltas)).toEqual([-1300, 2150]);
+		// Expense extremity: 500+500+300 = 1300; income: 2000+150 = 2150.
+		expect(scenarioSliceExtents(base, deltas)).toEqual([1300, 2150]);
 	});
 
 	it("is empty when there are no deltas", () => {

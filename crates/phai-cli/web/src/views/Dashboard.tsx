@@ -27,7 +27,8 @@ import {
 import { PlanningChart } from "./PlanningChart";
 import { MonthDetail } from "./MonthDetail";
 import { CardsPanel } from "./CardsPanel";
-import { CashDecisionPanel, type CashWhen } from "./cash/CashDecisionPanel";
+import { CashDecisionPanel } from "./cash/CashDecisionPanel";
+import { averageSpend, type CashWhen } from "./cash/monthStory";
 import { AccountBalances } from "./cash/AccountBalances";
 import { PlanilhaView } from "./planilha/PlanilhaView";
 import { numeric } from "../lib/format";
@@ -334,7 +335,8 @@ export const Dashboard = () => {
 						<CashDecisionPanel
 							row={heroRow}
 							when={heroWhen}
-							compact={false}
+							averageSpend={averageSpend(months, currentMonth, heroRow.month)}
+							accounts={<AccountBalances />}
 							onStepMonth={(dir) => {
 								const idx = months.findIndex((m) => m.month === selected);
 								if (idx === -1) return;
@@ -349,7 +351,6 @@ export const Dashboard = () => {
 								return idx >= 0 && idx < months.length - 1;
 							})()}
 						/>
-						<AccountBalances />
 					</div>
 				) : null}
 			</div>
@@ -368,7 +369,6 @@ export const Dashboard = () => {
 					<div className="fade-in-soft">
 					<PlanningChart
 						months={months}
-						forecastsByMonth={forecastsByMonth}
 						categorySeries={categorySeries}
 						subSeries={subSeries}
 						selectedMonth={selected}

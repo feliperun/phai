@@ -85,23 +85,25 @@ const statCardStyle: CSSProperties = {
 /** Hero placeholder: the dominant balance figure + four supporting stat cards. */
 export const HeroSkeleton = () => (
 	<LoadingRegion label="Loading cash balance…">
-		<div style={{ display: "flex", alignItems: "baseline", gap: 10, marginBottom: 8 }}>
-			<SkeletonBar height={11} width={96} />
-			<SkeletonBar height={11} width={48} />
-		</div>
-		{/* Dominant headline figure */}
-		<SkeletonBar height={44} width="min(420px, 70%)" radius="var(--radius-md)" />
-		{/* Four supporting KPIs — income / expenses / net / projected */}
+		<SkeletonBar height={34} width={220} radius="var(--radius-full)" />
+		{/* The month's conclusion and its detail line */}
+		<SkeletonBar
+			height={34}
+			width="min(560px, 90%)"
+			radius="var(--radius-md)"
+			style={{ margin: "16px 0 8px" }}
+		/>
+		<SkeletonBar height={14} width="min(340px, 70%)" />
+		{/* Four figures: income / expenses / net / cash */}
 		<div
 			style={{
 				display: "grid",
-				gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+				gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 155px), 1fr))",
 				gap: 10,
 				marginTop: 16,
-				maxWidth: 640,
 			}}
 		>
-			{["income", "expenses", "net", "projected"].map((k) => (
+			{["income", "expenses", "net", "cash"].map((k) => (
 				<div key={k} style={statCardStyle}>
 					<SkeletonBar height={9} width={52} style={{ marginBottom: 8 }} />
 					<SkeletonBar height={18} width="70%" />
