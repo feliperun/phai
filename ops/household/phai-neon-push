@@ -45,17 +45,34 @@ if [[ "$source_identity" == "$destination_identity" ]]; then
   exit 2
 fi
 
-marker_sql="select greatest(
-  coalesce((select max(event_timestamp) from audit_log), '-infinity'::timestamptz),
-  coalesce((select max(updated_at) from transactions), '-infinity'::timestamptz),
-  coalesce((select max(updated_at) from forecast), '-infinity'::timestamptz))"
-has_tables_sql="select to_regclass('public.audit_log') is not null
-  and to_regclass('public.transactions') is not null
-  and to_regclass('public.forecast') is not null"
+neon_psql() {
+  psql -X -At -d "$NEON_URL" "$@"
+}
 
-home=$(source_psql -c "$marker_sql")
-if [[ "$(psql -X -At -d "$NEON_URL" -c "$has_tables_sql")" == "t" ]]; then
-  neon=$(psql -X -At -d "$NEON_URL" -c "$marker_sql")
+# Newest write on one side: the latest updated_at/created_at of every table,
+# so a rule or a template edited on Neon counts, not only transactions. Prints
+# nothing when the database has no such table yet.
+newest_write_sql="select 'select greatest(' || string_agg(format('(select max(%I) from %I)', column_name, table_name), ', ') || ')'
+  from information_schema.columns
+  join information_schema.tables using (table_schema, table_name)
+  where table_schema = 'public' and table_type = 'BASE TABLE'
+    and data_type = 'timestamp with time zone'
+    and column_name in ('updated_at', 'created_at')"
+newest_write() {
+  local query
+  # `set -e` does not reach into $(...): without this, an unreachable side
+  # would read as an empty one and skip the guard.
+  query=$("$1" -c "$newest_write_sql") || return
+  if [[ -n "$query" ]]; then "$1" -c "$query"; fi
+}
+
+home=$(newest_write source_psql)
+if [[ -z "$home" ]]; then
+  echo "phai-neon-push refused: the household database has no writes. Refusing to replace the Neon copy with an empty one." >&2
+  exit 2
+fi
+neon=$(newest_write neon_psql)
+if [[ -n "$neon" ]]; then
   newer=$(printf '%s\n' "select (:'n')::timestamptz > (:'h')::timestamptz" |
     source_psql -v n="$neon" -v h="$home")
   if [[ "$newer" == "t" ]]; then

@@ -42,7 +42,6 @@ Use Conventional Commits so Release Please can infer the next version and change
 - Use `anyhow::Result` with `.context()` for error propagation — no `.unwrap()` in production code
 - All monetary amounts use `rust_decimal::Decimal` — never `f64`
 - SQL parameters must be bound, never interpolated (except table identifiers validated against an allowlist)
-- Every write operation must emit an `AuditEvent`
 - New migrations must be idempotent (safe to re-run)
 
 ## Testing

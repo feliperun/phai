@@ -58,7 +58,7 @@ async fn apply_tree_once(store: &PostgresStore, paths: &[PathBuf], pass: u32) {
 }
 
 #[test]
-fn postgres_migrations_prefixes_cover_001_through_045() {
+fn postgres_migrations_prefixes_cover_001_through_046() {
     let postgres_prefixes: Vec<String> = migration_paths("postgres")
         .iter()
         .map(|path| migration_prefix(path))
@@ -68,10 +68,10 @@ fn postgres_migrations_prefixes_cover_001_through_045() {
         !postgres_prefixes.is_empty(),
         "no Postgres migrations found"
     );
-    let expected: Vec<String> = (1..=45).map(|n| format!("{n:03}")).collect();
+    let expected: Vec<String> = (1..=46).map(|n| format!("{n:03}")).collect();
     assert_eq!(
         postgres_prefixes, expected,
-        "Postgres migration prefixes must be contiguous from 001 through 045"
+        "Postgres migration prefixes must be contiguous from 001 through 046"
     );
 }
 
@@ -80,7 +80,7 @@ async fn postgres_migrations_full_tree_applies_twice() {
     let cluster = PostgresCluster::start().expect("start throwaway Postgres cluster");
     let store = PostgresStore::new(cluster.url()).expect("create PostgresStore");
     let paths = migration_paths("postgres");
-    assert_eq!(paths.len(), 45, "expected migrations 001 through 045");
+    assert_eq!(paths.len(), 46, "expected migrations 001 through 046");
 
     apply_tree_once(&store, &paths, 1).await;
     apply_tree_once(&store, &paths, 2).await;

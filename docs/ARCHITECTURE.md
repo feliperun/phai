@@ -22,25 +22,21 @@ The exception is the installed `phai serve`: one launchd user agent per Mac, on 
 
 All monetary amounts use `rust_decimal::Decimal` end-to-end: parsing, arithmetic, storage, serialization. No `f64`. No `f32`. No floating-point lies on amounts. Postgres stores money as exact `NUMERIC` and maps it to `Decimal`.
 
-### 4. Every write is an event
-
-Every mutation emits an `AuditEvent` into an append-only table. The dataset is a replayable log: you can rebuild derived state from raw events. This is what makes corrections safe — you don't lose the previous answer, you record a new one.
-
-### 5. One persistence behind one trait
+### 4. One persistence behind one trait
 
 `FinanceStore` (in `crates/phai-core/src/storage/mod.rs`) is the seam between domain code and persistence, implemented only by `PostgresStore`. The CLI never branches on backend type. There is one migration tree, `schema/postgres/`, written for PostgreSQL 17 and embedded in the binary. The primary database lives on the household server, and a one-way push keeps an off-site copy on Neon; see [ADR-0043](adr/0043-postgres-only-persistence.md) and the [Neon failover runbook](runbooks/neon-failover.md).
 
-### 6. Privacy is a code rule, not a code review check
+### 5. Privacy is a code rule, not a code review check
 
 No personal counterparty names, account labels, or institution-specific statement fingerprints in shared source. Classification logic lives in the runtime `rules` table or in private configuration. Shared migrations create generic infrastructure only. Shared fixtures use synthetic data.
 
 This is enforced by review and reinforced in [AGENTS.md §1](../AGENTS.md#1-privacy--data-hygiene-hard-rules). It exists because phai is open source, the author runs it on real money, and a leak through a "harmless" hardcoded heuristic is irrecoverable.
 
-### 7. Human-friendly by default, agent-friendly on demand
+### 6. Human-friendly by default, agent-friendly on demand
 
 Every report has a human format (grouped, emoji-prefixed, phone-readable) and a `--raw` JSON format for agents. The human format is the default because the CLI is built for the author's daily WhatsApp pipeline; the JSON format is a peer, not an afterthought.
 
-### 8. Conventional Commits + Release Please = no release ceremony
+### 7. Conventional Commits + Release Please = no release ceremony
 
 `feat:` / `fix:` / `BREAKING CHANGE:` on `main` drive automated versioning and changelog. Release Please opens a release PR; merging it cuts a GitHub Release; CI publishes binaries; the installed CLI auto-updates. There is no manual version bump, no manual changelog, no manual artifact upload.
 
@@ -97,7 +93,7 @@ phai/
 │   ├── phai-core/                # Domain + storage trait (no CLI deps)
 │   │   └── src/
 │   │       ├── lib.rs            # Public re-exports
-│   │       ├── models.rs         # AuditEvent, TransactionRecord, …
+│   │       ├── models.rs         # TransactionRecord, ForecastRecord, …
 │   │       ├── config.rs         # AppConfig + ConfigPaths
 │   │       ├── storage/
 │   │       │   ├── mod.rs        # FinanceStore trait + open_store()
@@ -146,7 +142,6 @@ sequenceDiagram
     participant CLI as phai
     participant P as Pluggy client
     participant S as FinanceStore
-    participant A as audit_events
 
     U->>CLI: phai sync pluggy
     CLI->>P: list_items() → for each item, fetch_transactions()
@@ -154,8 +149,6 @@ sequenceDiagram
     CLI->>S: existing_transaction_ids(ids)
     S-->>CLI: BTreeSet<String>
     CLI->>S: upsert_transactions(new + changed)
-    CLI->>S: insert_audit_events([Sync{…}])
-    Note over CLI,A: One AuditEvent per write op
     CLI-->>U: Human summary (or --json-summary)
 ```
 
@@ -220,7 +213,7 @@ See [ADR-0007](adr/0007-atomic-self-update.md). On macOS, the running binary ato
 The `FinanceStore` trait is the seam between domain code and persistence. It is intentionally wide (~50 methods) because:
 
 1. The domain is finite. phai is not a generic ORM — every method maps to a well-known query.
-2. Pushing logic into the trait keeps the implementation flat and auditable.
+2. Pushing logic into the trait keeps the implementation flat.
 3. Reports are first-class methods (`daily_pulse`, `card_summary`, `cashflow`, …) because they bundle the business logic that distinguishes "raw amounts" from "what you should see."
 
 ### Postgres persistence

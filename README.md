@@ -150,7 +150,7 @@ The headline: cash balance, income vs expenses vs net for the selected month, an
 
 **Planning** — forecasts and scenario items appear as inline rows in the sheet. Add, edit, or remove entries directly; sort and filter by amount, category, or origin. Named what-if scenarios (ADR-0037) layer deltas over the live baseline and render as teal slices on the chart; promote a scenario to apply its changes to the real plan.
 
-Everything runs client-side on [LiveStore](https://livestore.dev) seeded from the local bridge; writes flush back through the binary with a full audit trail. No Node on your machine — the web app is embedded in the binary at build time ([ADR-0001](docs/adr/0001-single-binary-rust-cli.md)).
+Everything runs client-side on [LiveStore](https://livestore.dev) seeded from the local bridge; writes flush back through the binary. No Node on your machine — the web app is embedded in the binary at build time ([ADR-0001](docs/adr/0001-single-binary-rust-cli.md)).
 
 ## Why phai
 
@@ -161,7 +161,6 @@ Everything runs client-side on [LiveStore](https://livestore.dev) seeded from th
 - 📊 **Reports built for humans** — readable in 80 columns, grouped by category, `--raw` for agents that want JSON.
 - 💰 **Budgeting & forecasting** — category budgets with alerts, installment chain tracking, forecast vs actual.
 - 🧾 **Transaction splits** — split a single bank transaction into multiple categorized lines (groceries → food + cleaning + pets).
-- 📜 **Audit trail** — append-only event log on every write. Every change is replayable.
 - 🎯 **Decimal precision** — `rust_decimal` end-to-end. No floating-point lies on amounts.
 - ⬆️ **Self-updating** — single-binary install, atomic in-place upgrade on every release.
 

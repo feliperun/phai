@@ -1,7 +1,7 @@
 # phai-cli
 
 Command-line interface for **phai** — the personal finance pipeline
-that keeps your Pluggy / OFX / manual transactions categorized, audited,
+that keeps your Pluggy / OFX / manual transactions categorized,
 and ready to query.
 
 ## Enrichment
@@ -116,7 +116,7 @@ phai tx review-human --transaction-id TX_ID \
 Behavior summary:
 
 - `AutoApply` decisions (high confidence) are persisted as
-  `category_source = "enriched:llm"`, audited, and a DSL rule is
+  `category_source = "enriched:llm"`, and a DSL rule is
   generated when the keyword is suitable.
 - `Suggest` / `AskUser` decisions are **deferred**: the transaction is
   marked `enrichment_attempted_at = now` (so it's not retried by

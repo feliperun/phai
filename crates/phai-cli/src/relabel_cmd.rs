@@ -15,8 +15,7 @@ use phai_core::rules::{
     apply_rules_with_facts, compile_rules, labeled_description, CompiledRule, RuleApplication,
 };
 use phai_core::storage::{open_store, FinanceStore, TransactionAnatomyPatch};
-use phai_core::{AuditEvent, TransactionRecord};
-use serde_json::json;
+use phai_core::TransactionRecord;
 use uuid::Uuid;
 
 use crate::load_config;
@@ -110,15 +109,6 @@ async fn write(store: &dyn FinanceStore, actor_id: &str, item: &Relabel) -> Resu
         )
         .await
         .with_context(|| format!("update_transaction_anatomy falhou: {}", item.transaction_id))?;
-    let audit = AuditEvent::from_entity(
-        "transaction",
-        &item.transaction_id,
-        "transaction.relabel",
-        actor_id,
-        &idempotency_key,
-        json!({ "description": item.description, "source": "rule_label" }),
-    );
-    store.insert_audit_events(&[audit]).await?;
     Ok(())
 }
 
@@ -161,7 +151,7 @@ mod tests {
     use super::*;
     use phai_core::RuleRecord;
     use rust_decimal::Decimal;
-    use serde_json::Value;
+    use serde_json::{json, Value};
 
     fn tx(id: &str, raw: &str, description: Option<&str>, metadata: Value) -> TransactionRecord {
         let now = Utc::now();

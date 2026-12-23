@@ -1,7 +1,7 @@
 use crate::config::AppConfig;
 use crate::enrichment::types::CnpjInfo;
 use crate::models::{
-    AccountRecord, AccountSnapshotRecord, AuditEvent, BudgetStatusRow, CardClosedTransactionRow,
+    AccountRecord, AccountSnapshotRecord, BudgetStatusRow, CardClosedTransactionRow,
     CardSummaryRow, CashflowRow, CategoryBudgetRecord, CategoryRecord, CheckingBalance,
     DailyPulseItem, DuplicateTransactionGroup, ForecastRecord, ForecastTemplateRecord,
     ForecastVsActualRow, MonthlySpendRow, PlanChangeRecord, PlanScenarioRecord, RuleRecord,
@@ -43,7 +43,6 @@ const ALLOWED_TABLES: &[&str] = &[
     "transaction_split_lines",
     "receipt_items",
     "split_review_policies",
-    "audit_log",
     "forecast",
     "plan_scenario",
     "plan_change",
@@ -132,11 +131,10 @@ pub trait FinanceStore {
         scenario_id: &str,
         status: Option<&str>,
     ) -> Result<Vec<PlanChangeRecord>>;
-    /// Hard-delete a delta — a change is a draft edit, not history; audit
-    /// trail lives in `audit_log`.
+    /// Hard-delete a delta — a change is a draft edit, not history.
     async fn delete_plan_change(&self, change_id: &str) -> Result<()>;
     /// Hard-delete a scenario and all of its deltas. Scenarios are drafts;
-    /// promoted writes and the audit trail survive independently.
+    /// promoted writes survive independently.
     async fn delete_plan_scenario(&self, scenario_id: &str) -> Result<()>;
     /// Look up an existing, non-discarded forecast by its idempotency key.
     /// Used to dedup duplicate create requests (the web sync queue's flush guard
@@ -155,7 +153,6 @@ pub trait FinanceStore {
         lines: &[TransactionSplitLineRecord],
         items: &[ReceiptItemRecord],
     ) -> Result<()>;
-    async fn insert_audit_events(&self, rows: &[AuditEvent]) -> Result<usize>;
 
     async fn delete_transaction(&self, transaction_id: &str) -> Result<()>;
 
@@ -346,13 +343,8 @@ pub trait FinanceStore {
 
     /// Mark a transaction's `enrichment_attempted_at` to the current
     /// timestamp so subsequent enrichment runs skip it (unless
-    /// `--retry` is passed). Inserts an `enrich_attempted` audit event.
-    async fn mark_enrichment_attempted(
-        &self,
-        transaction_id: &str,
-        actor_id: &str,
-        idempotency_key: &str,
-    ) -> Result<()>;
+    /// `--retry` is passed).
+    async fn mark_enrichment_attempted(&self, transaction_id: &str) -> Result<()>;
 
     /// Prior transactions from the same merchant, or the same raw description
     /// when merchant enrichment is not available, that carry human-curated

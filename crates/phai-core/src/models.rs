@@ -4,7 +4,6 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::str::FromStr;
-use uuid::Uuid;
 
 pub fn parse_datetime_or_now(value: Option<&str>) -> DateTime<Utc> {
     value
@@ -582,40 +581,6 @@ pub struct BudgetStatusRow {
     pub projected_pct: Decimal,
     pub alert: bool,
     pub alert_threshold_pct: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AuditEvent {
-    pub event_id: String,
-    pub entity_type: String,
-    pub entity_id: String,
-    pub action: String,
-    pub actor_id: String,
-    pub event_timestamp: DateTime<Utc>,
-    pub idempotency_key: String,
-    pub diff_json: Value,
-}
-
-impl AuditEvent {
-    pub fn from_entity(
-        entity_type: &str,
-        entity_id: &str,
-        action: &str,
-        actor_id: &str,
-        idempotency_key: &str,
-        diff_json: Value,
-    ) -> Self {
-        Self {
-            event_id: Uuid::now_v7().to_string(),
-            entity_type: entity_type.to_string(),
-            entity_id: entity_id.to_string(),
-            action: action.to_string(),
-            actor_id: actor_id.to_string(),
-            event_timestamp: Utc::now(),
-            idempotency_key: idempotency_key.to_string(),
-            diff_json,
-        }
-    }
 }
 
 impl DailyPulseItem {

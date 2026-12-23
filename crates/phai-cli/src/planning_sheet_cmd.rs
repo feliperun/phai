@@ -1,7 +1,7 @@
 //! `phai sheets sync`: keep the household planning sheet in step (ADR-0041).
 //!
 //! Each run first imports what a person changed on the month tabs (edits
-//! become forecast changes, with audit events), then rewrites every month
+//! become forecast changes), then rewrites every month
 //! tab from phai's current state: the previous month, the current one and
 //! the next ones up to the configured horizon. Runs on demand and after
 //! every Pluggy sync when `planning_sheet_id` is configured.

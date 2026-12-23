@@ -56,7 +56,7 @@ proposed → active → superseded
 | [0002](0002-financestore-trait-dual-backend.md) | `FinanceStore` trait with SQLite + BigQuery backends | active |
 | [0003](0003-rust-decimal-end-to-end.md) | `rust_decimal::Decimal` end-to-end for monetary amounts | active |
 | [0004](0004-pluggy-as-exclusive-aggregator.md) | Pluggy as the exclusive bank aggregator (Brazil-first) | active |
-| [0005](0005-append-only-audit-events.md) | Append-only `AuditEvent` log on every write | active |
+| [0005](0005-append-only-audit-events.md) | Append-only `AuditEvent` log on every write | superseded by [0045](0045-no-audit-log.md) |
 | [0006](0006-mirrored-idempotent-migrations.md) | Mirrored idempotent migrations across both backends | active |
 | [0007](0007-atomic-self-update.md) | Atomic self-update with SHA-256 verification | superseded by [0017](0017-release-signature-verification.md) |
 | [0008](0008-privacy-no-personal-data-in-shared-source.md) | Privacy: no personal data in shared source | active |
@@ -96,6 +96,7 @@ proposed → active → superseded
 | [0042](0042-postgres-storage-backend.md) | Postgres storage backend as the single end-state database | superseded in part by [0043](0043-postgres-only-persistence.md) |
 | [0043](0043-postgres-only-persistence.md) | Postgres as the single persistence; SQLite and BigQuery removed | active |
 | [0044](0044-user-agent-daemon.md) | One user-level daemon on port 4317, no root | active |
+| [0045](0045-no-audit-log.md) | No audit log | active |
 
 ---
 

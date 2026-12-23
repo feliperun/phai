@@ -11,7 +11,7 @@ use clap::{Args, Subcommand};
 use phai_core::migrations::run_migrations;
 use phai_core::scenario::{apply_scenario, diff_scenarios, parse_month, ScenarioProjection};
 use phai_core::storage::{open_store, FinanceStore};
-use phai_core::{AppConfig, AuditEvent, PlanChangeKind, PlanChangeRecord, PlanScenarioRecord};
+use phai_core::{AppConfig, PlanChangeKind, PlanChangeRecord, PlanScenarioRecord};
 use rust_decimal::Decimal;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -215,7 +215,7 @@ pub(crate) struct ScenarioInstallmentArgs {
 pub(crate) struct ScenarioDeleteChangeArgs {
     /// Change id (`chg-…`).
     change_id: String,
-    /// Scenario id the change belongs to (for the audit trail).
+    /// Scenario id the change belongs to.
     #[arg(long)]
     scenario: String,
 }
@@ -258,36 +258,6 @@ fn short_hash(input: &str) -> String {
         "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
         digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
     )
-}
-
-fn audit_event_for_scenario(
-    row: &PlanScenarioRecord,
-    action: &str,
-    actor_id: &str,
-) -> Result<AuditEvent> {
-    Ok(AuditEvent::from_entity(
-        "plan_scenario",
-        &row.scenario_id,
-        action,
-        actor_id,
-        &row.idempotency_key,
-        serde_json::to_value(row)?,
-    ))
-}
-
-fn audit_event_for_plan_change(
-    row: &PlanChangeRecord,
-    action: &str,
-    actor_id: &str,
-) -> Result<AuditEvent> {
-    Ok(AuditEvent::from_entity(
-        "plan_change",
-        &row.change_id,
-        action,
-        actor_id,
-        &row.idempotency_key,
-        serde_json::to_value(row)?,
-    ))
 }
 
 fn parse_amount(raw: &str) -> Result<Decimal> {
@@ -357,20 +327,12 @@ fn new_change(
 
 async fn persist_change(
     store: &dyn FinanceStore,
-    config: &AppConfig,
     change: PlanChangeRecord,
     raw: bool,
     human_summary: String,
 ) -> Result<()> {
     store
         .upsert_plan_changes(std::slice::from_ref(&change))
-        .await?;
-    store
-        .insert_audit_events(&[audit_event_for_plan_change(
-            &change,
-            "insert",
-            &config.actor_id,
-        )?])
         .await?;
     if raw {
         println!("{}", serde_json::to_string_pretty(&json!(change))?);
@@ -402,13 +364,6 @@ async fn run_create(args: ScenarioCreateArgs) -> Result<()> {
     };
     store
         .upsert_plan_scenarios(std::slice::from_ref(&scenario))
-        .await?;
-    store
-        .insert_audit_events(&[audit_event_for_scenario(
-            &scenario,
-            "insert",
-            &config.actor_id,
-        )?])
         .await?;
     if args.raw {
         println!("{}", serde_json::to_string_pretty(&json!(scenario))?);
@@ -644,7 +599,7 @@ async fn run_add(args: ScenarioAddArgs) -> Result<()> {
         "🧪 {} em {} adicionado ao cenário.",
         args.description, args.month
     );
-    persist_change(store.as_ref(), &config, change, args.raw, summary).await
+    persist_change(store.as_ref(), change, args.raw, summary).await
 }
 
 async fn run_adjust(args: ScenarioAdjustArgs) -> Result<()> {
@@ -669,7 +624,7 @@ async fn run_adjust(args: ScenarioAdjustArgs) -> Result<()> {
         forecast.description,
         crate::human_format::brl_signed(amount)
     );
-    persist_change(store.as_ref(), &config, change, args.raw, summary).await
+    persist_change(store.as_ref(), change, args.raw, summary).await
 }
 
 async fn run_skip(args: ScenarioSkipArgs) -> Result<()> {
@@ -688,7 +643,7 @@ async fn run_skip(args: ScenarioSkipArgs) -> Result<()> {
     change.target_forecast_id = Some(args.forecast.clone());
     change.description = Some(forecast.description.clone());
     let summary = format!("🧪 {} pulado no cenário.", forecast.description);
-    persist_change(store.as_ref(), &config, change, args.raw, summary).await
+    persist_change(store.as_ref(), change, args.raw, summary).await
 }
 
 async fn run_end_template(args: ScenarioEndTemplateArgs) -> Result<()> {
@@ -712,7 +667,7 @@ async fn run_end_template(args: ScenarioEndTemplateArgs) -> Result<()> {
         "🧪 {} encerrado a partir de {} no cenário.",
         template.description, args.from
     );
-    persist_change(store.as_ref(), &config, change, args.raw, summary).await
+    persist_change(store.as_ref(), change, args.raw, summary).await
 }
 
 async fn run_installment(args: ScenarioInstallmentArgs) -> Result<()> {
@@ -742,29 +697,20 @@ async fn run_installment(args: ScenarioInstallmentArgs) -> Result<()> {
         crate::human_format::brl_signed(amount),
         args.start
     );
-    persist_change(store.as_ref(), &config, change, args.raw, summary).await
+    persist_change(store.as_ref(), change, args.raw, summary).await
 }
 
 async fn run_delete_change(args: ScenarioDeleteChangeArgs) -> Result<()> {
-    let (config, store) = open().await?;
+    let (_, store) = open().await?;
     let changes = store.list_plan_changes(&args.scenario, None).await?;
-    let change = changes
-        .into_iter()
-        .find(|c| c.change_id == args.change_id)
-        .with_context(|| {
-            format!(
-                "Mudança {} não encontrada no cenário {}",
-                args.change_id, args.scenario
-            )
-        })?;
+    if !changes.iter().any(|c| c.change_id == args.change_id) {
+        bail!(
+            "Mudança {} não encontrada no cenário {}",
+            args.change_id,
+            args.scenario
+        );
+    }
     store.delete_plan_change(&args.change_id).await?;
-    store
-        .insert_audit_events(&[audit_event_for_plan_change(
-            &change,
-            "delete",
-            &config.actor_id,
-        )?])
-        .await?;
     println!("🧪 Mudança {} removida.", args.change_id);
     Ok(())
 }
@@ -774,35 +720,17 @@ async fn run_set_status(args: ScenarioIdArgs, status: &str) -> Result<()> {
     store
         .set_plan_scenario_status(&args.scenario_id, status, &config.actor_id)
         .await?;
-    let scenario = store
-        .get_plan_scenario(&args.scenario_id)
-        .await?
-        .with_context(|| format!("Cenário não encontrado: {}", args.scenario_id))?;
-    store
-        .insert_audit_events(&[audit_event_for_scenario(
-            &scenario,
-            "update",
-            &config.actor_id,
-        )?])
-        .await?;
     println!("🧪 Cenário {} → {status}.", args.scenario_id);
     Ok(())
 }
 
 async fn run_delete(args: ScenarioIdArgs) -> Result<()> {
-    let (config, store) = open().await?;
-    let scenario = store
+    let (_, store) = open().await?;
+    store
         .get_plan_scenario(&args.scenario_id)
         .await?
         .with_context(|| format!("Cenário não encontrado: {}", args.scenario_id))?;
     store.delete_plan_scenario(&args.scenario_id).await?;
-    store
-        .insert_audit_events(&[audit_event_for_scenario(
-            &scenario,
-            "delete",
-            &config.actor_id,
-        )?])
-        .await?;
     println!(
         "🧪 Cenário {} removido (com suas mudanças).",
         args.scenario_id
@@ -811,7 +739,7 @@ async fn run_delete(args: ScenarioIdArgs) -> Result<()> {
 }
 
 async fn run_prune(args: ScenarioIdArgs) -> Result<()> {
-    let (config, store) = open().await?;
+    let (_, store) = open().await?;
     let (_, changes, projection, _) =
         load_projection(store.as_ref(), &args.scenario_id, DEFAULT_HORIZON_MONTHS).await?;
     let mut pruned = Vec::new();
@@ -828,11 +756,6 @@ async fn run_prune(args: ScenarioIdArgs) -> Result<()> {
         return Ok(());
     }
     store.upsert_plan_changes(&pruned).await?;
-    let events = pruned
-        .iter()
-        .map(|c| audit_event_for_plan_change(c, "update", &config.actor_id))
-        .collect::<Result<Vec<_>>>()?;
-    store.insert_audit_events(&events).await?;
     println!("🧪 {} mudança(s) marcada(s) como órfã(s).", pruned.len());
     Ok(())
 }
@@ -899,14 +822,10 @@ pub(crate) async fn promote_scenario(
         }
         let outcome = match PlanChangeKind::parse(&change.kind) {
             Some(PlanChangeKind::EndTemplate) => {
-                promote_end_template(store, config, &change, dry_run).await?
+                promote_end_template(store, &change, dry_run).await?
             }
-            Some(PlanChangeKind::SkipForecast) => {
-                promote_skip(store, config, &change, dry_run).await?
-            }
-            Some(PlanChangeKind::AdjustAmount) => {
-                promote_adjust(store, config, &change, dry_run).await?
-            }
+            Some(PlanChangeKind::SkipForecast) => promote_skip(store, &change, dry_run).await?,
+            Some(PlanChangeKind::AdjustAmount) => promote_adjust(store, &change, dry_run).await?,
             Some(PlanChangeKind::AddOneShot) => {
                 promote_add_one_shot(store, config, &change, dry_run).await?
             }
@@ -937,25 +856,9 @@ pub(crate) async fn promote_scenario(
         }
         if !applied_changes.is_empty() {
             store.upsert_plan_changes(&applied_changes).await?;
-            let events = applied_changes
-                .iter()
-                .map(|c| audit_event_for_plan_change(c, "scenario_promote", &config.actor_id))
-                .collect::<Result<Vec<_>>>()?;
-            store.insert_audit_events(&events).await?;
         }
         store
             .set_plan_scenario_status(scenario_id, "promovido", &config.actor_id)
-            .await?;
-        let promoted = store
-            .get_plan_scenario(scenario_id)
-            .await?
-            .with_context(|| format!("Cenário não encontrado: {scenario_id}"))?;
-        store
-            .insert_audit_events(&[audit_event_for_scenario(
-                &promoted,
-                "scenario_promote",
-                &config.actor_id,
-            )?])
             .await?;
     }
 
@@ -1016,15 +919,12 @@ pub(crate) async fn plan_end_template(
 }
 
 /// Apply an [`EndTemplatePlan`]: stamp the template's end date and discard
-/// its doomed forecasts, emitting an `AuditEvent` per written row. Returns
+/// its doomed forecasts. Returns
 /// how many forecasts were discarded. Shared by scenario promotion and the
 /// web bridge's baseline `POST /api/forecast-template/end`.
 pub(crate) async fn apply_end_template(
     store: &dyn FinanceStore,
     plan: EndTemplatePlan,
-    actor_id: &str,
-    action: &str,
-    idempotency_key: &str,
 ) -> Result<usize> {
     let EndTemplatePlan {
         mut template,
@@ -1036,16 +936,6 @@ pub(crate) async fn apply_end_template(
     store
         .upsert_forecast_templates(std::slice::from_ref(&template))
         .await?;
-    store
-        .insert_audit_events(&[AuditEvent::from_entity(
-            "forecast_template",
-            &template.template_id,
-            action,
-            actor_id,
-            idempotency_key,
-            serde_json::to_value(&template)?,
-        )])
-        .await?;
     let mut discarded = doomed;
     for forecast in &mut discarded {
         forecast.status = "descartado".to_string();
@@ -1054,27 +944,12 @@ pub(crate) async fn apply_end_template(
     let forecasts_written = discarded.len();
     if !discarded.is_empty() {
         store.upsert_forecasts(&discarded).await?;
-        let events = discarded
-            .iter()
-            .map(|f| {
-                AuditEvent::from_entity(
-                    "forecast",
-                    &f.forecast_id,
-                    action,
-                    actor_id,
-                    idempotency_key,
-                    serde_json::to_value(f).unwrap_or_default(),
-                )
-            })
-            .collect::<Vec<_>>();
-        store.insert_audit_events(&events).await?;
     }
     Ok(forecasts_written)
 }
 
 async fn promote_end_template(
     store: &dyn FinanceStore,
-    config: &AppConfig,
     change: &PlanChangeRecord,
     dry_run: bool,
 ) -> Result<Option<ChangeOutcome>> {
@@ -1102,15 +977,7 @@ async fn promote_end_template(
             templates_written: 1,
         }));
     }
-    let idempotency_key = format!("scenario-{}-{}", change.scenario_id, change.change_id);
-    let forecasts_written = apply_end_template(
-        store,
-        plan,
-        &config.actor_id,
-        "scenario_promote",
-        &idempotency_key,
-    )
-    .await?;
+    let forecasts_written = apply_end_template(store, plan).await?;
     Ok(Some(ChangeOutcome {
         description,
         forecasts_written,
@@ -1120,7 +987,6 @@ async fn promote_end_template(
 
 async fn promote_forecast_edit(
     store: &dyn FinanceStore,
-    config: &AppConfig,
     change: &PlanChangeRecord,
     dry_run: bool,
     edit: impl FnOnce(&mut phai_core::ForecastRecord),
@@ -1148,16 +1014,6 @@ async fn promote_forecast_edit(
     store
         .upsert_forecasts(std::slice::from_ref(&forecast))
         .await?;
-    store
-        .insert_audit_events(&[AuditEvent::from_entity(
-            "forecast",
-            &forecast.forecast_id,
-            "scenario_promote",
-            &config.actor_id,
-            &format!("scenario-{}-{}", change.scenario_id, change.change_id),
-            serde_json::to_value(&forecast)?,
-        )])
-        .await?;
     Ok(Some(ChangeOutcome {
         description,
         forecasts_written: 1,
@@ -1167,13 +1023,11 @@ async fn promote_forecast_edit(
 
 async fn promote_skip(
     store: &dyn FinanceStore,
-    config: &AppConfig,
     change: &PlanChangeRecord,
     dry_run: bool,
 ) -> Result<Option<ChangeOutcome>> {
     promote_forecast_edit(
         store,
-        config,
         change,
         dry_run,
         |f| f.status = "descartado".to_string(),
@@ -1184,7 +1038,6 @@ async fn promote_skip(
 
 async fn promote_adjust(
     store: &dyn FinanceStore,
-    config: &AppConfig,
     change: &PlanChangeRecord,
     dry_run: bool,
 ) -> Result<Option<ChangeOutcome>> {
@@ -1193,7 +1046,6 @@ async fn promote_adjust(
     };
     promote_forecast_edit(
         store,
-        config,
         change,
         dry_run,
         |f| f.amount = new_amount,
@@ -1260,16 +1112,6 @@ async fn promote_add_one_shot(
     }
     store
         .upsert_forecasts(std::slice::from_ref(&forecast))
-        .await?;
-    store
-        .insert_audit_events(&[AuditEvent::from_entity(
-            "forecast",
-            &forecast.forecast_id,
-            "scenario_promote",
-            &config.actor_id,
-            &idempotency_key,
-            serde_json::to_value(&forecast)?,
-        )])
         .await?;
     Ok(Some(ChangeOutcome {
         description,
@@ -1374,25 +1216,6 @@ async fn promote_installment(
         .upsert_forecast_templates(std::slice::from_ref(&template))
         .await?;
     store.upsert_forecasts(&forecasts).await?;
-    let mut events = vec![AuditEvent::from_entity(
-        "forecast_template",
-        &template.template_id,
-        "scenario_promote",
-        &config.actor_id,
-        &template.idempotency_key,
-        serde_json::to_value(&template)?,
-    )];
-    for forecast in &forecasts {
-        events.push(AuditEvent::from_entity(
-            "forecast",
-            &forecast.forecast_id,
-            "scenario_promote",
-            &config.actor_id,
-            &forecast.idempotency_key,
-            serde_json::to_value(forecast)?,
-        ));
-    }
-    store.insert_audit_events(&events).await?;
     Ok(Some(ChangeOutcome {
         description,
         forecasts_written: forecasts.len(),

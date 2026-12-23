@@ -3,7 +3,7 @@
 //! Starts an HTTP server that hosts the embedded LiveStore SPA and a plain
 //! JSON REST API under `/api`. The frontend is client-only (no LiveStore sync
 //! backend); reads come from this bridge and user writes flush back here, where
-//! they are applied to the `FinanceStore` with an audit trail.
+//! they are applied to the `FinanceStore`.
 //!
 //! Because `Box<dyn FinanceStore>` is `!Send`, a channel-based store actor runs
 //! inside `LocalSet` while the axum router and handlers live in the `Send`
@@ -21,8 +21,8 @@ use chrono::{Datelike, NaiveDate, Utc};
 use phai_core::idempotency::ensure_forecast_idempotency;
 use phai_core::migrations::run_migrations;
 use phai_core::models::{
-    AccountRecord, AuditEvent, CardSummaryRow, ForecastRecord, ForecastTemplateRecord,
-    PlanChangeKind, PlanChangeRecord, PlanScenarioRecord, TransactionRecord,
+    AccountRecord, CardSummaryRow, ForecastRecord, ForecastTemplateRecord, PlanChangeKind,
+    PlanChangeRecord, PlanScenarioRecord, TransactionRecord,
 };
 use phai_core::scenario::{apply_scenario, parse_month};
 use phai_core::storage::{open_store, FinanceStore};
@@ -909,7 +909,7 @@ fn stamp_realization_metadata(record: &mut ForecastRecord, tx: &TransactionRecor
 /// their template schedule and are rejected. The target month must be the
 /// current month or a future month — past months are rejected. The idempotency
 /// key is recomputed from the new due date and the row is upserted under its
-/// existing id (not a new row), with an `AuditEvent`.
+/// existing id (not a new row).
 async fn move_forecast(
     store: &dyn FinanceStore,
     forecast_id: &str,
@@ -942,26 +942,10 @@ async fn move_forecast(
     record.idempotency_key = String::new();
     ensure_forecast_idempotency(&mut record).context("idempotency")?;
     let status = record.status.clone();
-    let diff =
-        serde_json::to_value(&record).context("falha ao serializar forecast para auditoria")?;
     store
         .upsert_forecasts(&[record])
         .await
         .context("upsert_forecasts")?;
-    let event = AuditEvent {
-        event_id: Uuid::now_v7().to_string(),
-        entity_type: "forecast".into(),
-        entity_id: forecast_id.to_string(),
-        action: "move".into(),
-        actor_id: SERVE_ACTOR_ID.into(),
-        event_timestamp: Utc::now(),
-        idempotency_key: Uuid::now_v7().to_string(),
-        diff_json: diff,
-    };
-    store
-        .insert_audit_events(&[event])
-        .await
-        .context("audit move_forecast")?;
     Ok(MoveForecastResult::Moved {
         forecast_id: forecast_id.to_string(),
         status,
@@ -1033,31 +1017,15 @@ async fn patch_forecast(
     // move_forecast so a re-dated envelope stays deduplicatable.
     record.idempotency_key = String::new();
     ensure_forecast_idempotency(&mut record).context("idempotency")?;
-    let diff =
-        serde_json::to_value(&record).context("falha ao serializar forecast para auditoria")?;
     store
         .upsert_forecasts(&[record])
         .await
         .context("upsert_forecasts")?;
-    let event = AuditEvent {
-        event_id: Uuid::now_v7().to_string(),
-        entity_type: "forecast".into(),
-        entity_id: forecast_id.to_string(),
-        action: "upsert".into(),
-        actor_id: SERVE_ACTOR_ID.into(),
-        event_timestamp: Utc::now(),
-        idempotency_key: Uuid::now_v7().to_string(),
-        diff_json: diff,
-    };
-    store
-        .insert_audit_events(&[event])
-        .await
-        .context("audit patch_forecast")?;
     Ok(Some(forecast_id.to_string()))
 }
 
 /// The shared write half of delete/discard: stamp `record` as discarded,
-/// persist it and emit the `AuditEvent` (action `discard`). Returns the new
+/// persist it. Returns the new
 /// status. Callers enforce their own preconditions (manual-only vs. active).
 async fn write_forecast_discard(
     store: &dyn FinanceStore,
@@ -1068,26 +1036,11 @@ async fn write_forecast_discard(
     let discarded_at = record.updated_at.to_rfc3339();
     let meta = forecast_metadata_obj(&mut record);
     meta.insert("discarded_at".to_string(), Value::String(discarded_at));
-    let forecast_id = record.forecast_id.clone();
     let status = record.status.clone();
-    let diff =
-        serde_json::to_value(&record).context("falha ao serializar forecast para auditoria")?;
     store
         .upsert_forecasts(&[record])
         .await
         .context("upsert_forecasts")?;
-    let event = AuditEvent::from_entity(
-        "forecast",
-        &forecast_id,
-        "discard",
-        SERVE_ACTOR_ID,
-        &Uuid::now_v7().to_string(),
-        diff,
-    );
-    store
-        .insert_audit_events(&[event])
-        .await
-        .context("audit forecast discard")?;
     Ok(status)
 }
 
@@ -1151,18 +1104,7 @@ async fn end_forecast_template(
         return Ok(EndForecastTemplateResult::NotFound);
     };
     let end_date = plan.end_date;
-    let idempotency_key = format!(
-        "serve-end-template-{template_id}-{}",
-        cutoff.format("%Y-%m")
-    );
-    let discarded_forecasts = crate::scenario_cmd::apply_end_template(
-        store,
-        plan,
-        SERVE_ACTOR_ID,
-        "end_template",
-        &idempotency_key,
-    )
-    .await?;
+    let discarded_forecasts = crate::scenario_cmd::apply_end_template(store, plan).await?;
     Ok(EndForecastTemplateResult::Ended {
         template_id: template_id.to_string(),
         end_date,
@@ -1208,26 +1150,10 @@ async fn settle_forecast(
     record.realized_at = Some(Utc::now());
     record.updated_at = Utc::now();
     let status = record.status.clone();
-    let diff =
-        serde_json::to_value(&record).context("falha ao serializar forecast para auditoria")?;
     store
         .upsert_forecasts(&[record])
         .await
         .context("upsert_forecasts")?;
-    let event = AuditEvent {
-        event_id: Uuid::now_v7().to_string(),
-        entity_type: "forecast".into(),
-        entity_id: forecast_id.to_string(),
-        action: "settle".into(),
-        actor_id: SERVE_ACTOR_ID.into(),
-        event_timestamp: Utc::now(),
-        idempotency_key: Uuid::now_v7().to_string(),
-        diff_json: diff,
-    };
-    store
-        .insert_audit_events(&[event])
-        .await
-        .context("audit settle_forecast")?;
     Ok(SettleForecastResult::Settled {
         forecast_id: forecast_id.to_string(),
         status,
@@ -1235,7 +1161,6 @@ async fn settle_forecast(
 }
 
 async fn upsert_forecast(store: &dyn FinanceStore, mut record: ForecastRecord) -> Result<String> {
-    let actor_id = record.actor_id.clone();
     let is_create = record.forecast_id.is_empty();
     ensure_forecast_idempotency(&mut record).context("idempotency")?;
     // Dedup creates: the web sync queue's flush guard is per-mount, so two
@@ -1253,23 +1178,10 @@ async fn upsert_forecast(store: &dyn FinanceStore, mut record: ForecastRecord) -
         record.forecast_id = Uuid::now_v7().to_string();
     }
     let forecast_id = record.forecast_id.clone();
-    let diff =
-        serde_json::to_value(&record).context("falha ao serializar forecast para auditoria")?;
     store
         .upsert_forecasts(&[record])
         .await
         .context("upsert_forecasts")?;
-    let event = AuditEvent {
-        event_id: Uuid::now_v7().to_string(),
-        entity_type: "forecast".into(),
-        entity_id: forecast_id.clone(),
-        action: "upsert".into(),
-        actor_id,
-        event_timestamp: Utc::now(),
-        idempotency_key: Uuid::now_v7().to_string(),
-        diff_json: diff,
-    };
-    store.insert_audit_events(&[event]).await.context("audit")?;
     Ok(forecast_id)
 }
 
@@ -1363,22 +1275,10 @@ async fn upsert_plan_scenario(
     record: PlanScenarioRecord,
 ) -> Result<String> {
     let scenario_id = record.scenario_id.clone();
-    let diff = serde_json::to_value(&record).context("serializar cenário para auditoria")?;
     store
         .upsert_plan_scenarios(&[record])
         .await
         .context("upsert_plan_scenarios")?;
-    let event = AuditEvent {
-        event_id: Uuid::now_v7().to_string(),
-        entity_type: "plan_scenario".into(),
-        entity_id: scenario_id.clone(),
-        action: "upsert".into(),
-        actor_id: SERVE_ACTOR_ID.into(),
-        event_timestamp: Utc::now(),
-        idempotency_key: Uuid::now_v7().to_string(),
-        diff_json: diff,
-    };
-    store.insert_audit_events(&[event]).await.context("audit")?;
     Ok(scenario_id)
 }
 
@@ -1390,17 +1290,6 @@ async fn set_plan_scenario_status(
     store
         .set_plan_scenario_status(scenario_id, status, SERVE_ACTOR_ID)
         .await?;
-    let event = AuditEvent {
-        event_id: Uuid::now_v7().to_string(),
-        entity_type: "plan_scenario".into(),
-        entity_id: scenario_id.to_string(),
-        action: "update".into(),
-        actor_id: SERVE_ACTOR_ID.into(),
-        event_timestamp: Utc::now(),
-        idempotency_key: Uuid::now_v7().to_string(),
-        diff_json: json!({ "status": status }),
-    };
-    store.insert_audit_events(&[event]).await.context("audit")?;
     Ok(())
 }
 
@@ -1410,17 +1299,6 @@ async fn delete_plan_scenario(store: &dyn FinanceStore, scenario_id: &str) -> Re
         .await?
         .with_context(|| format!("cenário não encontrado: {scenario_id}"))?;
     store.delete_plan_scenario(scenario_id).await?;
-    let event = AuditEvent {
-        event_id: Uuid::now_v7().to_string(),
-        entity_type: "plan_scenario".into(),
-        entity_id: scenario_id.to_string(),
-        action: "delete".into(),
-        actor_id: SERVE_ACTOR_ID.into(),
-        event_timestamp: Utc::now(),
-        idempotency_key: Uuid::now_v7().to_string(),
-        diff_json: Value::Object(Default::default()),
-    };
-    store.insert_audit_events(&[event]).await.context("audit")?;
     Ok(())
 }
 
@@ -1437,22 +1315,10 @@ async fn upsert_plan_change(store: &dyn FinanceStore, record: PlanChangeRecord) 
         );
     }
     let change_id = record.change_id.clone();
-    let diff = serde_json::to_value(&record).context("serializar mudança para auditoria")?;
     store
         .upsert_plan_changes(&[record])
         .await
         .context("upsert_plan_changes")?;
-    let event = AuditEvent {
-        event_id: Uuid::now_v7().to_string(),
-        entity_type: "plan_change".into(),
-        entity_id: change_id.clone(),
-        action: "upsert".into(),
-        actor_id: SERVE_ACTOR_ID.into(),
-        event_timestamp: Utc::now(),
-        idempotency_key: Uuid::now_v7().to_string(),
-        diff_json: diff,
-    };
-    store.insert_audit_events(&[event]).await.context("audit")?;
     Ok(change_id)
 }
 
@@ -1466,17 +1332,6 @@ async fn delete_plan_change(
         anyhow::bail!("mudança {change_id} não encontrada no cenário {scenario_id}");
     }
     store.delete_plan_change(change_id).await?;
-    let event = AuditEvent {
-        event_id: Uuid::now_v7().to_string(),
-        entity_type: "plan_change".into(),
-        entity_id: change_id.to_string(),
-        action: "delete".into(),
-        actor_id: SERVE_ACTOR_ID.into(),
-        event_timestamp: Utc::now(),
-        idempotency_key: Uuid::now_v7().to_string(),
-        diff_json: json!({ "scenario_id": scenario_id }),
-    };
-    store.insert_audit_events(&[event]).await.context("audit")?;
     Ok(())
 }
 
@@ -1498,20 +1353,6 @@ async fn handle_accept_template(
     }
     template.status = "ativo".into();
     store.upsert_forecast_templates(&[template.clone()]).await?;
-    let event = AuditEvent {
-        event_id: Uuid::now_v7().to_string(),
-        entity_type: "forecast_template".into(),
-        entity_id: template_id.to_string(),
-        action: "accept".into(),
-        actor_id: SERVE_ACTOR_ID.into(),
-        event_timestamp: Utc::now(),
-        idempotency_key: Uuid::now_v7().to_string(),
-        diff_json: serde_json::json!({ "status": "ativo" }),
-    };
-    store
-        .insert_audit_events(&[event])
-        .await
-        .context("audit accept_template")?;
     let count = materialise_template_forecasts(
         store,
         &template,
@@ -1536,20 +1377,6 @@ async fn handle_dismiss_template(store: &dyn FinanceStore, template_id: &str) ->
     }
     template.status = "descartado".into();
     store.upsert_forecast_templates(&[template]).await?;
-    let event = AuditEvent {
-        event_id: Uuid::now_v7().to_string(),
-        entity_type: "forecast_template".into(),
-        entity_id: template_id.to_string(),
-        action: "dismiss".into(),
-        actor_id: SERVE_ACTOR_ID.into(),
-        event_timestamp: Utc::now(),
-        idempotency_key: Uuid::now_v7().to_string(),
-        diff_json: serde_json::json!({ "status": "descartado" }),
-    };
-    store
-        .insert_audit_events(&[event])
-        .await
-        .context("audit dismiss_template")?;
     Ok(())
 }
 
@@ -2755,7 +2582,7 @@ async fn get_forecast_templates(
 }
 
 /// Upper bound on a single `/api/events` batch. Each write is applied serially
-/// on the single store actor (DB read + write + audit insert), so an unbounded
+/// on the single store actor (DB read + write), so an unbounded
 /// batch would stall every other request. The UI flushes far fewer than this.
 const MAX_EVENT_WRITES: usize = 1000;
 
@@ -5129,10 +4956,10 @@ mod tests {
         assert!(parse_opt_date(Some("nope")).is_err());
     }
 
-    // ── ForecastRecord serialization for audit diff ────────────────────────
+    // ── ForecastRecord serialization ────────────────────────
 
     #[test]
-    fn forecast_record_serializes_to_non_empty_diff() {
+    fn forecast_record_serializes_amounts_as_strings() {
         let record = ForecastRecord {
             forecast_id: "fc-test-1".into(),
             due_date: Some(NaiveDate::from_ymd_opt(2026, 6, 15).unwrap()),
@@ -5151,14 +4978,10 @@ mod tests {
             realized_transaction_id: None,
             realized_at: None,
         };
-        let diff = serde_json::to_value(&record).expect("ForecastRecord must serialize");
-        assert!(
-            diff.as_object().is_some_and(|o| !o.is_empty()),
-            "audit diff must contain forecast fields, got: {diff}"
-        );
-        assert_eq!(diff["forecast_id"], "fc-test-1");
-        assert_eq!(diff["description"], "Internet 500Mbps");
-        assert_eq!(diff["amount"], "-119.90");
+        let value = serde_json::to_value(&record).expect("ForecastRecord must serialize");
+        assert_eq!(value["forecast_id"], "fc-test-1");
+        assert_eq!(value["description"], "Internet 500Mbps");
+        assert_eq!(value["amount"], "-119.90");
     }
 
     // ── ForecastBody contract (envelope upsert) ────────────────────────────

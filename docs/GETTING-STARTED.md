@@ -62,11 +62,9 @@ To share the data with another device, see "Activate on another machine" in the
 
 ```
 Pluggy ──sync──▶ FinanceStore ──views──▶ reports
-                      │
-                      └──audit_events (append-only log of every write)
 ```
 
-- **You don't edit rows.** You issue commands (`tx categorize`, `tx set-context`, `tx split`) that emit `AuditEvent`s and update state.
+- **You don't edit rows.** You issue commands (`tx categorize`, `tx set-context`, `tx split`) that update state.
 - **You don't memorize categories.** You write **rules** (`phai rule upsert`) and the runtime resolves "effective category" via views.
 - **Reports are presets.** They read views. If a question isn't answered by a preset, you can write SQL directly against the database.
 

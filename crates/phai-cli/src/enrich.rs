@@ -17,11 +17,11 @@ use clap::Args;
 use phai_core::config::AppConfig;
 use phai_core::enrichment::fuzzy::score_to_percent;
 use phai_core::enrichment::llm::LlmProvider;
-use phai_core::enrichment::pipeline::{mark_attempted, EnrichmentPipeline};
+use phai_core::enrichment::pipeline::EnrichmentPipeline;
 use phai_core::enrichment::replication::{compute_replication, ReplicationOutcome};
 use phai_core::enrichment::rule_gen::{build_rule_record, keyword_from_result};
 use phai_core::enrichment::types::{CnpjInfo, EnrichmentDecision, EnrichmentResult};
-use phai_core::models::{AuditEvent, RuleRecord, TransactionRecord, UncategorizedRow};
+use phai_core::models::{RuleRecord, TransactionRecord, UncategorizedRow};
 use phai_core::storage::{FinanceStore, TransactionAnatomyPatch};
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;
@@ -300,7 +300,7 @@ async fn enrich_after_sync_one(
             }
         }
         EnrichmentDecision::Suggest { .. } | EnrichmentDecision::AskUser { .. } => {
-            mark_attempted(store, &row.transaction_id, &config.actor_id).await?;
+            store.mark_enrichment_attempted(&row.transaction_id).await?;
             summary.deferred += 1;
         }
     }
@@ -375,28 +375,11 @@ async fn try_replicate_anatomy(
             .await
         {
             eprintln!("aviso: replicação de categoria falhou para {transaction_id}: {err:#}");
-            return;
         }
-    }
-    let audit = AuditEvent::from_entity(
-        "transaction",
-        transaction_id,
-        "anatomy_replicated",
-        actor_id,
-        &idempotency_key,
-        serde_json::json!({
-            "donor_id": rep.donor_id,
-            "description_replicated": rep.description.is_some(),
-            "purpose_replicated": rep.purpose.is_some(),
-            "category_id": rep.category_id,
-        }),
-    );
-    if let Err(err) = store.insert_audit_events(&[audit]).await {
-        eprintln!("aviso: audit event de replicação falhou para {transaction_id}: {err:#}");
     }
 }
 
-/// Annotation + audit + mark-attempted for a high-confidence
+/// Annotation + mark-attempted for a high-confidence
 /// AutoApply during the sync hook. Mirrors [`apply_decision`] but is
 /// always non-dry-run and always uses `enriched:llm` as the source.
 async fn apply_auto_decision(
@@ -441,22 +424,7 @@ async fn apply_auto_decision(
         &config.actor_id,
     )
     .await;
-    mark_attempted(store, &tx.transaction_id, &config.actor_id).await?;
-    let audit = AuditEvent::from_entity(
-        "transaction",
-        &tx.transaction_id,
-        "enrich_auto_sync",
-        &config.actor_id,
-        &idempotency_key,
-        serde_json::json!({
-            "category_id": category_id,
-            "category_source": "enriched:llm",
-            "confidence": result.confidence,
-            "merchant_name": result.merchant_name,
-            "trigger": "post_sync",
-        }),
-    );
-    store.insert_audit_events(&[audit]).await?;
+    store.mark_enrichment_attempted(&tx.transaction_id).await?;
     Ok(())
 }
 
@@ -689,7 +657,7 @@ async fn confirm_prompt(
         "s" | "skip" => {
             // skip + mark attempted (so we won't re-try)
             if !args.dry_run {
-                mark_attempted(store, &tx.transaction_id, &config.actor_id).await?;
+                store.mark_enrichment_attempted(&tx.transaction_id).await?;
             }
             counters.reviewed += 1;
             Ok(false)
@@ -726,7 +694,7 @@ async fn free_text_prompt(
     let answer = line.trim().to_string();
     if answer.is_empty() {
         if !args.dry_run {
-            mark_attempted(store, &tx.transaction_id, &config.actor_id).await?;
+            store.mark_enrichment_attempted(&tx.transaction_id).await?;
         }
         counters.reviewed += 1;
         println!("  ignored, mark for manual review");
@@ -758,7 +726,7 @@ async fn apply_custom_category(
     } else {
         println!("  formato inválido (esperado cat:subcat); ignored, mark for manual review");
         if !args.dry_run {
-            mark_attempted(store, &tx.transaction_id, &config.actor_id).await?;
+            store.mark_enrichment_attempted(&tx.transaction_id).await?;
         }
         counters.reviewed += 1;
         Ok(false)
@@ -779,8 +747,7 @@ fn parse_category(input: &str) -> Option<(String, String)> {
     Some((cat.to_string(), sub.to_string()))
 }
 
-/// Persist a decision: annotate_transaction + mark_enrichment_attempted
-/// + audit event.
+/// Persist a decision: annotate_transaction + mark_enrichment_attempted.
 ///
 /// `is_auto` selects between `enriched:llm` and `enriched:user` as
 /// `category_source`.
@@ -834,25 +801,7 @@ async fn apply_decision(
         &config.actor_id,
     )
     .await;
-    mark_attempted(store, &tx.transaction_id, &config.actor_id).await?;
-    let audit = AuditEvent::from_entity(
-        "transaction",
-        &tx.transaction_id,
-        if is_auto {
-            "enrich_auto"
-        } else {
-            "enrich_confirmed"
-        },
-        &config.actor_id,
-        &idempotency_key,
-        serde_json::json!({
-            "category_id": category_id,
-            "category_source": source,
-            "confidence": result.confidence,
-            "merchant_name": result.merchant_name,
-        }),
-    );
-    store.insert_audit_events(&[audit]).await?;
+    store.mark_enrichment_attempted(&tx.transaction_id).await?;
     Ok(())
 }
 
@@ -1099,7 +1048,7 @@ async fn handle_machine_action(
         }
         MachineAction::MarkReviewed => {
             if !args.dry_run {
-                mark_attempted(store, &tx.transaction_id, &config.actor_id).await?;
+                store.mark_enrichment_attempted(&tx.transaction_id).await?;
             }
             counters.reviewed += 1;
         }
@@ -1169,8 +1118,7 @@ async fn ensure_rule(
 }
 
 /// Apply `category_id` to every retroactive `match` using
-/// `category_source = "enriched:retroactive"`. Emits one audit event per
-/// transaction.
+/// `category_source = "enriched:retroactive"`.
 async fn apply_retroactive_batch(
     config: &AppConfig,
     store: &dyn FinanceStore,
@@ -1180,7 +1128,7 @@ async fn apply_retroactive_batch(
 ) -> Result<usize> {
     let category_id = format!("{}:{}", result.category, result.subcategory);
     let mut applied = 0usize;
-    for (rec, score) in matches {
+    for (rec, _) in matches {
         let idempotency_key = format!(
             "enrich_retroactive:{}:{}",
             rec.transaction_id,
@@ -1215,23 +1163,7 @@ async fn apply_retroactive_batch(
                     rec.transaction_id
                 )
             })?;
-        store
-            .mark_enrichment_attempted(&rec.transaction_id, &config.actor_id, &idempotency_key)
-            .await?;
-        let audit = AuditEvent::from_entity(
-            "transaction",
-            &rec.transaction_id,
-            "enrich_retroactive",
-            &config.actor_id,
-            &idempotency_key,
-            serde_json::json!({
-                "category_id": category_id,
-                "category_source": "enriched:retroactive",
-                "score": score,
-                "merchant_name": result.merchant_name,
-            }),
-        );
-        store.insert_audit_events(&[audit]).await?;
+        store.mark_enrichment_attempted(&rec.transaction_id).await?;
         applied += 1;
     }
     counters.retroactive_applied += applied;
@@ -1625,10 +1557,10 @@ mod test_support {
     use chrono::NaiveDate;
     use phai_core::enrichment::types::ContextTx;
     use phai_core::models::{
-        AccountRecord, AccountSnapshotRecord, AuditEvent, BudgetStatusRow,
-        CardClosedTransactionRow, CardSummaryRow, CashflowRow, CategoryBudgetRecord,
-        CategoryRecord, CheckingBalance, DailyPulseItem, ForecastRecord, ForecastVsActualRow,
-        MonthlySpendRow, RuleRecord, TransactionContextRow, TransactionRecord, UncategorizedRow,
+        AccountRecord, AccountSnapshotRecord, BudgetStatusRow, CardClosedTransactionRow,
+        CardSummaryRow, CashflowRow, CategoryBudgetRecord, CategoryRecord, CheckingBalance,
+        DailyPulseItem, ForecastRecord, ForecastVsActualRow, MonthlySpendRow, RuleRecord,
+        TransactionContextRow, TransactionRecord, UncategorizedRow,
     };
     use phai_core::splits::{
         ItemPriceRow, ReceiptItemRecord, SplitCandidateRow, TransactionSplitDetail,
@@ -1814,9 +1746,6 @@ mod test_support {
             _: &[ReceiptItemRecord],
         ) -> Result<()> {
             Ok(())
-        }
-        async fn insert_audit_events(&self, _: &[AuditEvent]) -> Result<usize> {
-            Ok(0)
         }
         async fn delete_transaction(&self, _: &str) -> Result<()> {
             Ok(())
@@ -2018,7 +1947,7 @@ mod test_support {
         ) -> Result<Vec<TransactionRecord>> {
             Ok(vec![])
         }
-        async fn mark_enrichment_attempted(&self, _: &str, _: &str, _: &str) -> Result<()> {
+        async fn mark_enrichment_attempted(&self, _: &str) -> Result<()> {
             Ok(())
         }
         async fn find_anatomy_donors(

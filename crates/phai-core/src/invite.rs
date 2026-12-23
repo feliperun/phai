@@ -41,7 +41,7 @@ pub struct Invite {
     pub v: u32,
     /// Postgres connection URL for the member role.
     pub database_url: String,
-    /// Audit actor for the activated machine (e.g. `esposa`).
+    /// Actor id for the activated machine (e.g. `esposa`).
     pub actor_id: String,
     /// Capability hint for UX. `rw` lets the holder recategorize; the real
     /// authorization is whatever the embedded Postgres role is granted.
