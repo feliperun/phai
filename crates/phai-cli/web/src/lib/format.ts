@@ -51,6 +51,25 @@ export const formatMoney = (amount: string | null | undefined): string =>
 /** Format an already-parsed number as pt-BR R$. Display only. */
 export const formatMoneyNumber = (n: number): string => brl.format(n)
 
+const brlRounded = new Intl.NumberFormat('pt-BR', {
+  style: 'currency',
+  currency: 'BRL',
+  maximumFractionDigits: 0,
+})
+
+/** Whole reais, for amounts inside a sentence (e.g. "R$ 8.247"). Display only. */
+export const formatMoneyRounded = (n: number): string => brlRounded.format(n)
+
+/** Thousands of reais for axes and tight labels: 30000 → "30 mil", 0 → "0". */
+export const formatThousands = (n: number, digits = 0): string => {
+  if (n === 0) return '0'
+  const value = (n / 1000).toLocaleString('pt-BR', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })
+  return `${value} mil`
+}
+
 const brlCompact = new Intl.NumberFormat('pt-BR', {
   style: 'currency',
   currency: 'BRL',

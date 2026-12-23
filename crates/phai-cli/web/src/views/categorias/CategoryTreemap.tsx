@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { squarify } from "../../lib/treemap";
 import { categoryEmoji } from "../../lib/categoryEmoji";
+import { NO_CATEGORY, categoryName } from "../../lib/categoryName";
 import {
 	commitmentTier,
 	COMMITMENT_TIER_LABELS,
@@ -111,12 +112,21 @@ const bucketBy = (
 	return Array.from(map.values()).sort((a, b) => b.total - a.total);
 };
 
+const drillFor = (category: string | null): Drill => {
+	if (category == null) return { level: 1 };
+	const { parent, sub } = parseCategory(category);
+	return sub == null
+		? { level: 2, parent }
+		: { level: 3, parent, sub };
+};
+
 export const CategoryTreemap = ({
 	txs,
 	overlayMap,
 	onEditTx,
 	fixedCategories,
 	forecasts = [],
+	focus = null,
 }: {
 	/** The month's transactions, already filtered by the caller. */
 	txs: ReadonlyArray<TxView>;
@@ -124,8 +134,10 @@ export const CategoryTreemap = ({
 	onEditTx: (tx: TxView) => void;
 	/** Fixed-category set for the controllability lens (ADR-0030). */
 	fixedCategories?: ReadonlySet<string>;
-	/** Active forecasts for the current month, to integrate into treemap tiles. */
+	/** What a future month expects, to fill its tiles before anything happens. */
 	forecasts?: ReadonlyArray<ForecastView>;
+	/** Category to open, picked elsewhere. A new object opens it again. */
+	focus?: { category: string | null } | null;
 }) => {
 	const [drill, setDrill] = useState<Drill>({ level: 1 });
 	const [lens, setLens] = useState<Lens>("category");
@@ -209,6 +221,12 @@ export const CategoryTreemap = ({
 	// Switching the lens invalidates any category-keyed drill path.
 	useEffect(() => setDrill({ level: 1 }), [lens]);
 
+	useEffect(() => {
+		if (!focus) return;
+		setLens("category");
+		setDrill(drillFor(focus.category));
+	}, [focus]);
+
 	const monthTotal = parents.reduce((s, p) => s + p.total, 0);
 	const incomeTotal = income.reduce(
 		(s, t) => s + Math.abs(toCents(t.amount)) / 100,
@@ -243,10 +261,16 @@ export const CategoryTreemap = ({
 	const rootGlyph = (key: string): string =>
 		lens === "tier" ? TIER_GLYPH[key as CommitmentTier] : categoryEmoji(key);
 	const rootLabel = (key: string): string =>
-		lens === "tier" ? COMMITMENT_TIER_LABELS[key as CommitmentTier] : key;
+		lens === "tier"
+			? COMMITMENT_TIER_LABELS[key as CommitmentTier]
+			: categoryName(key);
+
+	// In the tier lens the second level is a category, otherwise a subcategory.
+	const subLabel = (key: string): string =>
+		lens === "category" && key === NO_CATEGORY ? "Geral" : categoryName(key);
 
 	return (
-		<section aria-label="month categories (treemap)">
+		<section aria-label="categorias do mês, em quadros">
 			{/* Lens toggle — category vs controllability (ADR-0030) */}
 			<div style={{ display: "flex", gap: 6, padding: "4px 0" }}>
 				{(["category", "tier"] as const).map((l) => (
@@ -265,7 +289,7 @@ export const CategoryTreemap = ({
 							cursor: "pointer",
 						}}
 					>
-						{l === "category" ? "by category" : "by controllability"}
+						{l === "category" ? "por categoria" : "por margem de corte"}
 					</button>
 				))}
 			</div>
@@ -281,7 +305,7 @@ export const CategoryTreemap = ({
 				}}
 			>
 				{crumb(
-					`expenses ${formatMoneyNumber(monthTotal)}`,
+					`saídas ${formatMoneyNumber(monthTotal)}`,
 					{ level: 1 },
 					drill.level === 1,
 				)}
@@ -298,7 +322,7 @@ export const CategoryTreemap = ({
 				{drill.level === 3 && (
 					<>
 						<span style={{ color: "var(--muted)" }}>›</span>
-						{crumb(drill.sub, drill, true)}
+						{crumb(subLabel(drill.sub), drill, true)}
 					</>
 				)}
 				<span
@@ -306,8 +330,8 @@ export const CategoryTreemap = ({
 					style={{ marginLeft: "auto", fontSize: 12, color: "var(--muted)" }}
 				>
 					{drill.level === 1
-						? "click a category to open it"
-						: "Esc goes up one level"}
+						? "clique em uma categoria para abrir"
+						: "Esc volta um nível"}
 				</span>
 			</div>
 
@@ -330,6 +354,7 @@ export const CategoryTreemap = ({
 					emojiOf={(key) =>
 						lens === "tier" ? categoryEmoji(key) : categoryEmoji(drill.parent)
 					}
+					labelOf={subLabel}
 					shade
 					onOpen={(key) =>
 						setDrill({ level: 3, parent: drill.parent, sub: key })
@@ -367,11 +392,11 @@ export const CategoryTreemap = ({
 					}}
 				>
 					<span style={{ color: "var(--green)" }}>
-						income {formatMoneyNumber(incomeTotal)}
+						entradas {formatMoneyNumber(incomeTotal)}
 					</span>
 					<span>
-						{income.length} transaction{income.length > 1 ? "s" : ""} — edit
-						in the sheet or click below
+						{income.length} {income.length > 1 ? "lançamentos" : "lançamento"},
+						clique para editar
 					</span>
 				</div>
 			)}
@@ -463,7 +488,7 @@ const TreemapBoard = React.memo(({
 					borderRadius: "var(--radius-md)",
 				}}
 			>
-				No expenses for the current filters.
+				Nenhuma saída com esses filtros.
 			</div>
 		);
 	}
@@ -492,7 +517,7 @@ const TreemapBoard = React.memo(({
 					<button
 						key={r.id}
 						onClick={() => onOpen(r.id)}
-						title={`${labelOf ? labelOf(r.id) : r.id} · ${formatMoneyNumber(b.total)} (${pct}%) · ${b.count} tx${fcLabel}`}
+						title={`${labelOf ? labelOf(r.id) : r.id} · ${formatMoneyNumber(b.total)} (${pct}%) · ${b.count} ${b.count === 1 ? "lançamento" : "lançamentos"}${fcLabel}`}
 						style={{
 							position: "absolute",
 							left: `${r.x}%`,
@@ -552,7 +577,7 @@ const TreemapBoard = React.memo(({
 								{formatMoneyNumber(b.total)} · {pct}%
 								{hasForecast && (
 									<span style={{ opacity: 0.7, fontSize: 10 }}>
-										{" "}(fc {formatMoneyNumber(b.forecastTotal)})
+										{" "}(previsto {formatMoneyNumber(b.forecastTotal)})
 									</span>
 								)}
 							</span>
@@ -638,7 +663,7 @@ const TxBoard = ({
 					borderRadius: "var(--radius-md)",
 				}}
 			>
-				No expenses for the current filters.
+				Nenhuma saída com esses filtros.
 			</div>
 		);
 	}
@@ -720,8 +745,8 @@ const TxBoard = ({
 				}}
 			>
 				<span>
-					{sorted.length} transaction{sorted.length === 1 ? "" : "s"} · click
-					to edit
+					{sorted.length} {sorted.length === 1 ? "lançamento" : "lançamentos"},
+					clique para editar
 				</span>
 				<span style={{ fontWeight: 600 }}>{formatMoneyNumber(total)}</span>
 			</div>
@@ -754,7 +779,7 @@ const TxTile = React.memo(({
 	return (
 		<button
 			onClick={() => onEditTx(tx)}
-			title={`${label} · ${formatMoneyNumber(mag)}${marker} · edit`}
+			title={`${label} · ${formatMoneyNumber(mag)}${marker} · editar`}
 			style={{
 				position: "absolute",
 				left: `${rect.x}%`,
@@ -798,7 +823,7 @@ const TxTile = React.memo(({
 						textShadow: "0 1px 2px rgba(0,0,0,0.25)",
 					}}
 				>
-					<span aria-hidden title={`tier: ${tier}`}>{TIER_ICON[tier]}</span>{" "}
+					<span aria-hidden title={COMMITMENT_TIER_LABELS[tier]}>{TIER_ICON[tier]}</span>{" "}
 					{emoji} {label}
 				</span>
 			)}
@@ -840,7 +865,7 @@ const RestRow = React.memo(({
 	return (
 		<button
 			onClick={() => onEditTx(tx)}
-			title="edit transaction"
+			title="editar lançamento"
 			style={{
 				position: "relative",
 				display: "flex",

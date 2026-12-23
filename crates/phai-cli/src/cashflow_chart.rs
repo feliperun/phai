@@ -12,7 +12,8 @@
 //! [`render_sparkline`] so they're easy to unit test without a live store.
 
 use anyhow::{Context, Result};
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Duration, NaiveDate};
+use phai_core::cashflow::BillingCycles;
 use phai_core::migrations::run_migrations;
 use phai_core::models::ForecastRecord;
 use phai_core::storage::{open_store, FinanceStore};
@@ -22,6 +23,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use crate::cash_projection::{
+    not_yet_settled, parent_category, still_expected, StillExpected, EARLY_BILL_DAYS,
+};
 use crate::human_format;
 use crate::{load_config, month_ref_for, parse_month_ref, shift_month, CashflowChartArgs};
 
@@ -152,6 +156,17 @@ pub(crate) async fn build_chart_data(
     with_forecast: bool,
 ) -> Result<ChartData> {
     let today = chrono::Local::now().date_naive();
+    build_chart_data_at(store, today, months_back, months_ahead, with_forecast).await
+}
+
+/// [`build_chart_data`] as seen on `today`.
+async fn build_chart_data_at(
+    store: &dyn FinanceStore,
+    today: NaiveDate,
+    months_back: usize,
+    months_ahead: usize,
+    with_forecast: bool,
+) -> Result<ChartData> {
     let current_month = first_of_month(today)?;
 
     // Window: [current - (months_back - 1), current + months_ahead], oldest first.
@@ -184,21 +199,11 @@ pub(crate) async fn build_chart_data(
         None => fallback_initial_balance,
     };
 
-    // Fetch every in-window upcoming forecast ONCE rather than per month. The
-    // per-month union of [max(today+1, month_start), month_end] is exactly
-    // [today+1, window_end] (past months elapsed, so contribute nothing), so a
-    // single query feeds them all — this was the chart's dominant latency
-    // (~one query round-trip per month). Bucketed in-memory in the loop.
-    let upcoming: Vec<ForecastRecord> = if with_forecast {
-        let lower = today.succ_opt().unwrap_or(today);
-        let window_end = last_day_of_month(*window.last().expect("non-empty window"))?;
-        if lower <= window_end {
-            store.upcoming_forecasts(lower, window_end).await?
-        } else {
-            Vec::new()
-        }
+    let window_end = last_day_of_month(*window.last().context("janela vazia")?)?;
+    let outlook = if with_forecast {
+        Some(Outlook::load(store, today, window_end).await?)
     } else {
-        Vec::new()
+        None
     };
 
     let realized_count = months_back; // by construction
@@ -257,63 +262,35 @@ pub(crate) async fn build_chart_data(
             }
         };
 
-        let (fc_in_remaining, fc_out_remaining) = if with_forecast {
-            let last_day = last_day_of_month(*month_start)?;
-            // "Remaining" = forecasts whose due_date hasn't passed yet.
-            // For past months this returns nothing (all due_dates < today).
-            // For current month it returns only the future-of-today portion.
-            // For future months it returns the full month's forecasts.
-            // This semantic avoids double-counting items that already
-            // materialized (e.g. mid-month salary already received) while
-            // still surfacing the end-of-month installment that hasn't.
-            let lower = today.succ_opt().unwrap_or(today).max(*month_start);
-            if lower > last_day {
-                // Wholly-past month: every due date already elapsed.
-                (Some(Decimal::ZERO), Some(Decimal::ZERO))
-            } else {
-                // Group remaining outflows by parent category so a budget
-                // envelope ("Moradia", "Alimentação") can be netted against
-                // spend already realized in that category; income is netted at
-                // the month total (salary dominates, no per-category budget).
-                let mut fi_total = Decimal::ZERO;
-                let mut fo_by_cat: HashMap<String, Decimal> = HashMap::new();
-                for f in upcoming
-                    .iter()
-                    .filter(|f| f.due_date.is_some_and(|d| d >= lower && d <= last_day))
-                {
-                    if !forecast_counts_in_chart_projection(f) {
-                        continue;
-                    }
-                    if f.amount > Decimal::ZERO {
-                        fi_total += f.amount;
-                    } else {
-                        *fo_by_cat
-                            .entry(parent_category(f.category_id.as_deref()))
-                            .or_default() += f.amount.abs();
-                    }
-                }
+        // Past months expect nothing. For the current month this is what has not
+        // happened yet; for a future month, everything planned plus the card
+        // purchases already made that its bill will charge.
+        let expected = match &outlook {
+            Some(outlook) if is_future || *month_start == current_month => {
+                let realized = realized_outflow_by_parent(store, &month_ref).await?;
+                let mut expected =
+                    still_expected(&month_ref, &outlook.upcoming, &outlook.cycles, &realized);
                 if is_future {
-                    // No realized rows yet — the full forecast projects through.
-                    (Some(fi_total), Some(fo_by_cat.values().copied().sum()))
-                } else {
-                    // Current month: net the remaining budget against realized
-                    // so realized spend isn't double-counted (ADR-0025).
-                    let realized_by_cat = realized_outflow_by_parent(store, &month_ref).await?;
-                    let fo_rem = envelope_remaining(&fo_by_cat, &realized_by_cat);
-                    let fi_rem = (fi_total - inflows).max(Decimal::ZERO);
-                    (Some(fi_rem), Some(fo_rem))
+                    let committed = by_month
+                        .get(month_ref.as_str())
+                        .map_or(Decimal::ZERO, |r| r.net);
+                    expected.absorb_committed_purchases(committed);
                 }
+                Some(expected)
             }
-        } else {
-            (None, None)
+            Some(_) => Some(StillExpected::default()),
+            None => None,
         };
+        let fc_in_remaining = expected.as_ref().map(|e| e.inflows);
+        let fc_out_remaining = expected.as_ref().map(|e| e.outflows);
 
         // Advance the derived fallback balance. The displayed realized saldo
         // prefers real checking snapshots; when they are unavailable, it falls
         // back to the accumulated flow-derived balance so card-only/demo stores
         // still render a continuous line.
-        let net_remaining =
-            fc_in_remaining.unwrap_or(Decimal::ZERO) - fc_out_remaining.unwrap_or(Decimal::ZERO);
+        let net_remaining = expected
+            .as_ref()
+            .map_or(Decimal::ZERO, StillExpected::balance_change);
         running += net_realized;
         let realized_balance = realized_balances[i];
 
@@ -359,24 +336,28 @@ pub(crate) async fn build_chart_data(
     })
 }
 
-fn forecast_counts_in_chart_projection(forecast: &ForecastRecord) -> bool {
-    if forecast.recurrence.as_deref() == Some("card-cycle") {
-        return false;
-    }
-    forecast
-        .metadata_json
-        .get("source")
-        .and_then(|v| v.as_str())
-        != Some("card-open-bill")
+/// Forecasts the projection reads, fetched once for the whole window.
+struct Outlook {
+    upcoming: Vec<ForecastRecord>,
+    cycles: BillingCycles,
 }
 
-/// Roll a (sub)category id up to its parent: `"moradia:servicos"` → `"moradia"`.
-/// Empty/`None` maps to the `"sem-categoria"` bucket `v_monthly_spend` uses, so
-/// uncategorised forecasts and realized rows net against each other.
-fn parent_category(category_id: Option<&str>) -> String {
-    match category_id {
-        None | Some("") => "sem-categoria".to_string(),
-        Some(c) => c.split(':').next().unwrap_or(c).to_string(),
+impl Outlook {
+    /// Forecasts due after `today`, minus the ones that already happened early.
+    async fn load(store: &dyn FinanceStore, today: NaiveDate, until: NaiveDate) -> Result<Self> {
+        let cycles = BillingCycles::from_accounts(&store.get_accounts().await?);
+        let tomorrow = today.succ_opt().unwrap_or(today);
+        let upcoming = if tomorrow <= until {
+            store.upcoming_forecasts(tomorrow, until).await?
+        } else {
+            Vec::new()
+        };
+        let since = today - Duration::days(EARLY_BILL_DAYS);
+        let recent = store.transactions_in_date_range(None, since, today).await?;
+        Ok(Self {
+            upcoming: not_yet_settled(upcoming, &recent),
+            cycles,
+        })
     }
 }
 
@@ -395,26 +376,6 @@ async fn realized_outflow_by_parent(
             .or_default() += r.expenses;
     }
     Ok(out)
-}
-
-/// Envelope netting for the current month. A monthly budget forecast for a
-/// category (e.g. "Alimentação" = R$7.500) only contributes the portion NOT yet
-/// realized in that category, so realized spend and its budget envelope don't
-/// double-count — the bar shows `max(realized, budget)` per category instead of
-/// `realized + budget`. Over-spent categories contribute zero remaining (their
-/// realized magnitude is already in the solid bar). Both maps are
-/// parent-category → positive magnitude.
-fn envelope_remaining(
-    forecast_by_cat: &HashMap<String, Decimal>,
-    realized_by_cat: &HashMap<String, Decimal>,
-) -> Decimal {
-    forecast_by_cat
-        .iter()
-        .map(|(cat, fc)| {
-            let realized = realized_by_cat.get(cat).copied().unwrap_or(Decimal::ZERO);
-            (*fc - realized).max(Decimal::ZERO)
-        })
-        .sum()
 }
 
 fn write_svg(path: &Path, body: &str) -> Result<()> {
@@ -1284,38 +1245,12 @@ fn sparkline_line(values: &[f64]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cash_projection::tests::forecast;
     use chrono::Utc;
+    use phai_core::models::{AccountRecord, TransactionRecord};
+    use phai_core::AppConfig;
     use rust_decimal_macros::dec;
     use serde_json::json;
-
-    #[test]
-    fn parent_category_rolls_up_subcategories() {
-        assert_eq!(parent_category(Some("moradia:servicos")), "moradia");
-        assert_eq!(parent_category(Some("moradia")), "moradia");
-        assert_eq!(parent_category(None), "sem-categoria");
-        assert_eq!(parent_category(Some("")), "sem-categoria");
-    }
-
-    #[test]
-    fn envelope_remaining_nets_realized_against_budget() {
-        // Moradia barely spent → almost the whole budget still remains.
-        // Alimentação over-spent → nothing remains (realized is in the bar).
-        let fc = HashMap::from([
-            ("moradia".to_string(), dec!(9300)),
-            ("alimentacao".to_string(), dec!(7500)),
-        ]);
-        let realized = HashMap::from([
-            ("moradia".to_string(), dec!(100)),
-            ("alimentacao".to_string(), dec!(8000)),
-        ]);
-        assert_eq!(envelope_remaining(&fc, &realized), dec!(9200));
-    }
-
-    #[test]
-    fn envelope_remaining_passes_full_budget_when_nothing_realized() {
-        let fc = HashMap::from([("educacao".to_string(), dec!(4900))]);
-        assert_eq!(envelope_remaining(&fc, &HashMap::new()), dec!(4900));
-    }
 
     fn realized_only() -> ChartData {
         ChartData {
@@ -1348,45 +1283,6 @@ mod tests {
             realized_count: 2,
             scenario: None,
         }
-    }
-
-    fn sample_forecast(recurrence: Option<&str>, source: Option<&str>) -> ForecastRecord {
-        ForecastRecord {
-            forecast_id: "forecast-1".into(),
-            due_date: Some(NaiveDate::from_ymd_opt(2026, 6, 15).unwrap()),
-            description: "Synthetic forecast".into(),
-            amount: dec!(-100),
-            category_id: None,
-            account_id: Some("account-1".into()),
-            status: "ativo".into(),
-            recurrence: recurrence.map(str::to_string),
-            actor_id: "test".into(),
-            idempotency_key: "forecast-1".into(),
-            metadata_json: source
-                .map(|s| json!({ "source": s }))
-                .unwrap_or_else(|| json!({})),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-            template_id: None,
-            realized_transaction_id: None,
-            realized_at: None,
-        }
-    }
-
-    #[test]
-    fn chart_projection_ignores_open_card_bill_forecasts() {
-        assert!(!forecast_counts_in_chart_projection(&sample_forecast(
-            Some("card-cycle"),
-            None
-        )));
-        assert!(!forecast_counts_in_chart_projection(&sample_forecast(
-            None,
-            Some("card-open-bill")
-        )));
-        assert!(forecast_counts_in_chart_projection(&sample_forecast(
-            Some("monthly"),
-            Some("manual")
-        )));
     }
 
     fn realized_plus_future() -> ChartData {
@@ -1536,5 +1432,114 @@ mod tests {
     fn short_month_label_falls_back_on_garbage() {
         assert_eq!(short_month_label("nope"), "nope");
         assert_eq!(short_month_label("2026-13"), "2026-13");
+    }
+
+    // ── Behavioral: the projection against a real Postgres store ────────────
+
+    fn day(y: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    fn account(id: &str, account_type: &str, metadata: serde_json::Value) -> AccountRecord {
+        AccountRecord {
+            account_id: id.into(),
+            owner: "ana".into(),
+            account_type: account_type.into(),
+            bank: "banco".into(),
+            label: id.into(),
+            pluggy_account_id: None,
+            pluggy_item_id: None,
+            status: "active".into(),
+            actor_id: "test".into(),
+            idempotency_key: id.into(),
+            metadata_json: metadata,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    fn purchase(id: &str, date: NaiveDate, account: &str, amount: Decimal) -> TransactionRecord {
+        TransactionRecord {
+            transaction_id: id.into(),
+            account_id: Some(account.into()),
+            transaction_date: date,
+            raw_description: id.into(),
+            description: None,
+            merchant_name: None,
+            purpose: None,
+            amount,
+            amount_cents: None,
+            tx_type: if amount > Decimal::ZERO {
+                "credit"
+            } else {
+                "debit"
+            }
+            .into(),
+            category_id: Some("compras".into()),
+            category_source: "pluggy".into(),
+            context: None,
+            classifier_trace: None,
+            payment_status: "paid".into(),
+            source: "pluggy".into(),
+            actor_id: "test".into(),
+            idempotency_key: id.into(),
+            metadata_json: json!({}),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            enrichment_attempted_at: None,
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn projection_follows_the_month_the_cash_moves() {
+        let cluster = phai_core::test_support::postgres::PostgresCluster::start().unwrap();
+        let config = AppConfig {
+            database_url: Some(cluster.url().to_string()),
+            actor_id: "test".into(),
+            ..AppConfig::default()
+        };
+        let store = open_store(&config).await.unwrap();
+        run_migrations(store.as_ref(), &config).await.unwrap();
+        store
+            .upsert_accounts(&[
+                account("conta", "checking", json!({})),
+                account(
+                    "cartao",
+                    "credit",
+                    json!({"billing_closing_day": "10", "billing_due_day": "17"}),
+                ),
+            ])
+            .await
+            .unwrap();
+        // Bought after the May closing: the June bill charges it.
+        store
+            .upsert_transactions(&[
+                purchase("salario", day(2026, 5, 5), "conta", dec!(9000)),
+                purchase("compra", day(2026, 5, 12), "cartao", dec!(-400)),
+            ])
+            .await
+            .unwrap();
+        let mut salary = forecast(day(2026, 5, 30), dec!(3000), Some("receitas:salario"));
+        salary.account_id = Some("conta".into());
+        let mut installment = forecast(day(2026, 5, 25), dec!(-100), None);
+        installment.account_id = Some("cartao".into());
+        store
+            .upsert_forecasts(&[salary, installment])
+            .await
+            .unwrap();
+
+        let chart = build_chart_data_at(store.as_ref(), day(2026, 5, 20), 1, 1, true)
+            .await
+            .unwrap();
+
+        let (may, june) = (&chart.months[0], &chart.months[1]);
+        assert_eq!(may.forecast_inflows_remaining, Some(dec!(3000)));
+        assert_eq!(may.forecast_outflows_remaining, Some(dec!(0)));
+        assert_eq!(
+            may.projected_closing_balance.unwrap() - may.closing_balance.unwrap(),
+            dec!(3000)
+        );
+        // The purchase already made plus the installment still to be charged.
+        assert_eq!(june.forecast_outflows_remaining, Some(dec!(500)));
     }
 }

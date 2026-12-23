@@ -1,8 +1,8 @@
 import React, { useMemo, useRef, useState, useEffect } from "react";
-import { formatMoneyNumber, numeric } from "../lib/format";
+import { formatMoneyNumber, formatMoneyRounded } from "../lib/format";
 import { CountMoney } from "../components/ui";
 import { useDnd } from "../lib/dnd";
-import type { ChartMonthView, ForecastView, ChartMode } from "./types";
+import type { ChartMonthView, ChartMode } from "./types";
 import {
 	BASELINE,
 	H,
@@ -22,6 +22,13 @@ import {
 	type ChartModel,
 	type ScenarioBarDelta,
 } from "./chart/model";
+import {
+	CashGrid,
+	CashLegend,
+	FlowHatches,
+	MonthAxisLabel,
+	MonthBars,
+} from "./chart/CashBars";
 import {
 	CashHoverCard,
 	ExpensesHoverCard,
@@ -55,11 +62,19 @@ const catColor = (index: number, total: number): string =>
 		? "#9a9aae"
 		: CAT_COLORS[index % CAT_COLORS.length];
 
+/** Overlay box matching the SVG plot, so columns line up with the bars. */
+const PLOT_INSET = {
+	position: "absolute",
+	top: 0,
+	bottom: 0,
+	left: `${(PAD.left / W) * 100}%`,
+	right: `${(PAD.right / W) * 100}%`,
+} as const;
+
 // ── Public component ───────────────────────────────────────────────────────
 
 export const PlanningChart = ({
 	months,
-	forecastsByMonth,
 	categorySeries,
 	subSeries,
 	selectedMonth,
@@ -70,7 +85,6 @@ export const PlanningChart = ({
 	scenarioItemsByMonth = null,
 }: {
 	months: ReadonlyArray<ChartMonthView>;
-	forecastsByMonth: Map<string, ForecastView[]>;
 	categorySeries: CategoryMonthSeries;
 	/** month → parent → subcategory slices, for the per-segment hover. */
 	subSeries: Map<string, Map<string, SubSlice[]>>;
@@ -149,7 +163,6 @@ export const PlanningChart = ({
 				months={months}
 				model={model}
 				mode={mode}
-				forecastsByMonth={forecastsByMonth}
 				categorySeries={categorySeries}
 				subSeries={subSeries}
 				selectedMonth={selectedMonth}
@@ -169,7 +182,6 @@ const FullChart = ({
 	months,
 	model,
 	mode,
-	forecastsByMonth,
 	categorySeries,
 	subSeries,
 	selectedMonth,
@@ -182,7 +194,6 @@ const FullChart = ({
 	months: ReadonlyArray<ChartMonthView>;
 	model: ChartModel;
 	mode: ChartMode;
-	forecastsByMonth: Map<string, ForecastView[]>;
 	categorySeries: CategoryMonthSeries;
 	subSeries: Map<string, Map<string, SubSlice[]>>;
 	selectedMonth: string | null;
@@ -199,13 +210,18 @@ const FullChart = ({
 	);
 	const n = months.length;
 	const slot = innerW / n;
-	const barW = Math.min(14, slot * 0.27);
+	const scrollRef = useRef<HTMLDivElement>(null);
+	const selectedIndex = months.findIndex((m) => m.month === selectedMonth);
+	// On a narrow screen the chart scrolls sideways: keep the month in view.
+	useEffect(() => {
+		const el = scrollRef.current;
+		if (!el || selectedIndex < 0) return;
+		const center = (PAD.left + slot * (selectedIndex + 0.5)) / W;
+		el.scrollLeft = center * el.scrollWidth - el.clientWidth / 2;
+	}, [selectedIndex, slot]);
 	// Wide bar for expenses-only mode
 	const expBarW = Math.min(24, slot * 0.55);
 
-	// Bar X-centers: income (left of slot midpoint), expense (right)
-	const incX = (i: number) => PAD.left + slot * i + slot * 0.3;
-	const expX = (i: number) => PAD.left + slot * i + slot * 0.7;
 	const midX = (i: number) => PAD.left + slot * i + slot * 0.5;
 
 	const firstFuture = months.findIndex((m) => m.isFuture === 1);
@@ -215,19 +231,6 @@ const FullChart = ({
 			: model.balances.slice(0, firstFuture + 1);
 	const fcLine = firstFuture === -1 ? [] : model.balances.slice(firstFuture);
 	const zeroY = cashY(0, model.cashMin, model.cashSpan);
-
-	// Magnitude of already-committed credit-card installments per month
-	// (forecast kind === "installment"), to colour that slice of the forecast
-	// expense bar distinctly from the soft budget envelope (N2).
-	const committedMag = months.map((m) =>
-		(forecastsByMonth.get(m.month) ?? []).reduce(
-			(s, f) =>
-				f.kind === "installment" && numeric(f.amount) < 0
-					? s + Math.abs(numeric(f.amount))
-					: s,
-			0,
-		),
-	);
 
 	const linePath = (vals: number[], offset = 0) =>
 		vals
@@ -296,45 +299,25 @@ const FullChart = ({
 
 	return (
 		<div>
-			{/* Year totals strip — the chart's caption: muted labels, colored values,
-			    and the solvency warning as its own amber pill (it's an alert, not
-			    another total in the row). */}
+			{/* Year totals and legend in one row, with the solvency warning as its
+			    own amber pill (it's an alert, not another total). */}
 			<div
-				className="mono"
 				style={{
 					display: "flex",
 					alignItems: "center",
-					gap: 16,
-					fontSize: 11,
+					gap: "6px 18px",
+					fontSize: 13,
 					paddingBottom: 10,
 					flexWrap: "wrap",
 					color: "var(--muted)",
 				}}
 			>
-				<span style={{ fontWeight: 700, color: "var(--text)" }}>
-					{new Date().getFullYear()}
-				</span>
-				{!isExpensesMode && (
-					<span>
-						entradas{" "}
-						<CountMoney value={yearIn} style={{ color: "var(--cyan)" }} />
-					</span>
-				)}
-				<span>
-					saídas{" "}
-					<CountMoney value={-yearOut} style={{ color: "var(--rose)" }} />
-				</span>
-				<span>
-					resultado{" "}
-					<span
-						style={{
-							color: yearIn - yearOut >= 0 ? "var(--green)" : "var(--rose)",
-						}}
-					>
-						{yearIn - yearOut >= 0 ? "+" : ""}
-						<CountMoney value={yearIn - yearOut} />
-					</span>
-				</span>
+				<CashLegend
+					year={new Date().getFullYear()}
+					inflow={yearIn}
+					outflow={yearOut}
+					money={formatMoneyRounded}
+				/>
 				{!isExpensesMode && goal.shortfall && (
 					<span
 						style={{
@@ -389,6 +372,7 @@ const FullChart = ({
 				</div>
 			)}
 
+			<div ref={scrollRef} className="chart-scroll">
 			<div className="contain-chart" style={{ position: "relative" }}>
 				<svg
 					viewBox={`0 0 ${W} ${H}`}
@@ -402,6 +386,7 @@ const FullChart = ({
 					style={{ display: "block" }}
 				>
 					<defs>
+						<FlowHatches />
 						{/* Forecast expense — lighter solid (no hatch) */}
 						<linearGradient id="fc-exp-bar" x1="0" x2="0" y1="0" y2="1">
 							<stop offset="0%" stopColor="#fda4af" />
@@ -414,181 +399,56 @@ const FullChart = ({
 						</linearGradient>
 					</defs>
 
-					{/* Baseline */}
-					<line
-						x1={PAD.left}
-						x2={W - PAD.right}
-						y1={mode === "caixa" ? zeroY : BASELINE}
-						y2={mode === "caixa" ? zeroY : BASELINE}
-						stroke="var(--border)"
-						strokeWidth={mode === "caixa" ? 0.8 : 0.5}
-					/>
+					{mode === "caixa" ? (
+						<CashGrid model={model} />
+					) : (
+						<line
+							x1={PAD.left}
+							x2={W - PAD.right}
+							y1={BASELINE}
+							y2={BASELINE}
+							stroke="var(--border)"
+							strokeWidth={0.5}
+						/>
+					)}
 
 					{/* ── Caixa mode: income + expense bars + balance line ── */}
 					{mode === "caixa" &&
 						months.map((m, i) => {
-							const rInTop = cashY(
-								model.realIns[i],
-								model.cashMin,
-								model.cashSpan,
-							);
-							const fInTop = cashY(
-								model.realIns[i] + model.fcIns[i],
-								model.cashMin,
-								model.cashSpan,
-							);
-							const rOutBottom = cashY(
-								-model.realOuts[i],
-								model.cashMin,
-								model.cashSpan,
-							);
-							const fOutBottom = cashY(
-								-(model.realOuts[i] + model.fcOuts[i]),
-								model.cashMin,
-								model.cashSpan,
-							);
-							const rIn = zeroY - rInTop;
-							const fIn = rInTop - fInTop;
-							const rOut = rOutBottom - zeroY;
-							const fOut = fOutBottom - rOutBottom;
 							const isSel = m.month === selectedMonth;
 							const isHov = hover === i && !isSel;
-							const ix = incX(i) - barW / 2;
-							const ox = expX(i) - barW / 2;
-							const net =
-								model.realIns[i] +
-								model.fcIns[i] -
-								model.realOuts[i] -
-								model.fcOuts[i];
-							const scenarioDelta = scenarioDeltas?.get(m.month) ?? null;
-
 							return (
-								<g key={m.label}>
-									{/* Column background */}
+								<g key={m.month}>
 									{(isSel || isHov) && (
 										<rect
 											x={PAD.left + slot * i}
 											y={PAD.top}
 											width={slot}
-											height={innerH + 2}
+											height={H - PAD.top - 4}
+											rx={4}
 											fill={
-												isSel ? "rgba(13,148,136,0.08)" : "rgba(0,0,0,0.025)"
+												isSel ? "rgba(109,74,255,0.08)" : "rgba(0,0,0,0.025)"
 											}
 										/>
 									)}
-
-									{/* Income bar — realized (solid cyan) */}
-									{rIn > 0.5 && (
-										<rect
-											x={ix}
-											y={rInTop}
-											width={barW}
-											height={rIn}
-											rx={2}
-											fill="var(--cyan)"
-										/>
-									)}
-									{/* Income bar — forecast (lighter cyan) */}
-									{fIn > 0.5 && (
-										<rect
-											x={ix}
-											y={fInTop}
-											width={barW}
-											height={fIn}
-											rx={2}
-											fill="#99f6e4"
-										/>
-									)}
-
-									{/* Expense bar — realized (solid rose) */}
-									{rOut > 0.5 && (
-										<rect
-											x={ox}
-											y={zeroY}
-											width={barW}
-											height={rOut}
-											rx={2}
-											fill="var(--rose)"
-										/>
-									)}
-									{/* Expense bar — forecast. The already-committed credit-card
-									    installment portion gets its own colour (N2); the soft
-									    remainder is the budget envelope. */}
-									{fOut > 0.5 &&
-										(() => {
-											const committed =
-												model.fcOuts[i] > 0
-													? Math.min(
-															fOut,
-															fOut * (committedMag[i] / model.fcOuts[i]),
-														)
-													: 0;
-											const soft = fOut - committed;
-											return (
-												<>
-													{soft > 0.5 && (
-														<rect
-															x={ox}
-															y={rOutBottom}
-															width={barW}
-															height={soft}
-															rx={2}
-															fill="url(#fc-exp-bar)"
-														/>
-													)}
-													{committed > 0.5 && (
-														<rect
-															x={ox}
-															y={rOutBottom + soft}
-															width={barW}
-															height={committed}
-															rx={2}
-															fill="var(--amber)"
-														/>
-													)}
-												</>
-											);
-										})()}
-
-									{/* Scenario slices (ADR-0037): the extra flow the active
-									    scenario adds this month, stacked on top of the bars. */}
-									{scenarioDelta && (
-										<ScenarioBarSlices
-											delta={scenarioDelta}
-											model={model}
-											outBase={model.realOuts[i] + model.fcOuts[i]}
-											inBase={model.realIns[i] + model.fcIns[i]}
-											ix={ix}
-											ox={ox}
-											barW={barW}
-										/>
-									)}
-
-									{/* Month label */}
-									<text
+									<MonthBars
+										model={model}
+										i={i}
+										center={midX(i)}
+										slot={slot}
+										scenarioDelta={scenarioDeltas?.get(m.month) ?? null}
+									/>
+									<MonthAxisLabel
 										x={midX(i)}
-										y={BASELINE + 14}
-										textAnchor="middle"
-										fontSize={9.5}
-										fontFamily="var(--font-mono)"
-										fill={isSel ? "var(--cyan)" : "var(--muted)"}
-										fontWeight={isSel ? "600" : "400"}
-									>
-										{m.label}
-									</text>
-
-									{/* Net resultado indicator */}
-									<text
-										x={midX(i)}
-										y={BASELINE + 30}
-										textAnchor="middle"
-										fontSize={8}
-										fontFamily="var(--font-mono)"
-										fill={net >= 0 ? "#15803d" : "#e11d48"}
-									>
-										{net >= 0 ? "+" : ""}
-										{formatMoneyNumber(net)}
-									</text>
+										label={m.label}
+										net={
+											model.realIns[i] +
+											model.fcIns[i] -
+											model.realOuts[i] -
+											model.fcOuts[i]
+										}
+										selected={isSel}
+									/>
 								</g>
 							);
 						})}
@@ -727,11 +587,19 @@ const FullChart = ({
 									</text>
 								</>
 							)}
+							{/* Halo that lifts the balance line off the bars it crosses. */}
+							<path
+								d={linePath(model.balances)}
+								fill="none"
+								stroke="var(--bg)"
+								strokeWidth={4.5}
+								opacity={0.8}
+							/>
 							<path
 								d={linePath(realLine)}
 								fill="none"
 								stroke="var(--purple)"
-								strokeWidth={1.5}
+								strokeWidth={1.8}
 							/>
 							{fcLine.length > 1 && (
 								<path
@@ -758,16 +626,18 @@ const FullChart = ({
 									key={months[i].month}
 									cx={midX(i)}
 									cy={cashY(b, model.cashMin, model.cashSpan)}
-									r={2.5}
-									fill="var(--purple)"
-									opacity={months[i].isFuture ? 0.5 : 1}
+									r={3.2}
+									fill={months[i].isFuture ? "var(--bg)" : "var(--purple)"}
+									stroke={months[i].isFuture ? "var(--purple)" : "var(--bg)"}
+									strokeWidth={1.2}
 								/>
 							))}
 						</>
 					)}
 				</svg>
 
-				{/* Interaction overlay (click/drag/hover) */}
+				{/* Click, drag and hover targets, aligned with the plot area. */}
+				<div style={PLOT_INSET}>
 				<ColumnOverlay
 					months={months}
 					selectedMonth={selectedMonth}
@@ -810,66 +680,10 @@ const FullChart = ({
 						/>
 					</HoverCardShell>
 				)}
+				</div>
+			</div>
 			</div>
 		</div>
-	);
-};
-
-// ── Scenario bar slices (ADR-0037) ─────────────────────────────────────────
-
-/**
- * Teal slices stacked on the bar ends: the extra expense/income the active
- * scenario adds to one future month vs. the baseline projection.
- */
-const ScenarioBarSlices = ({
-	delta,
-	model,
-	outBase,
-	inBase,
-	ix,
-	ox,
-	barW,
-}: {
-	delta: ScenarioBarDelta;
-	model: ChartModel;
-	/** Baseline expense magnitude (realized + forecast) for the month. */
-	outBase: number;
-	/** Baseline income magnitude (realized + forecast) for the month. */
-	inBase: number;
-	ix: number;
-	ox: number;
-	barW: number;
-}) => {
-	const y = (v: number) => cashY(v, model.cashMin, model.cashSpan);
-	const outTop = y(-outBase);
-	const outH = y(-(outBase + delta.extraOut)) - outTop;
-	const inTop = y(inBase + delta.extraIn);
-	const inH = y(inBase) - inTop;
-	return (
-		<>
-			{outH > 0.5 && (
-				<rect
-					x={ox}
-					y={outTop}
-					width={barW}
-					height={outH}
-					rx={2}
-					fill="var(--cyan)"
-					opacity={0.5}
-				/>
-			)}
-			{inH > 0.5 && (
-				<rect
-					x={ix}
-					y={inTop}
-					width={barW}
-					height={inH}
-					rx={2}
-					fill="var(--cyan)"
-					opacity={0.5}
-				/>
-			)}
-		</>
 	);
 };
 

@@ -115,13 +115,11 @@ const Swatch = ({ color, dashed }: { color: string; dashed?: boolean }) => (
 const FlowCells = ({
 	label,
 	color,
-	fcColor,
 	real,
 	fc,
 }: {
 	label: string;
 	color: string;
-	fcColor: string;
 	real: number;
 	fc: number;
 }) => (
@@ -131,7 +129,7 @@ const FlowCells = ({
 			{label}
 		</span>
 		<span style={cellStyle(false)}>{money(real)}</span>
-		<span style={{ ...cellStyle(true), color: fc > 0 ? fcColor : "var(--muted)" }}>
+		<span style={{ ...cellStyle(true), color: fc > 0 ? "var(--text)" : "var(--muted)" }}>
 			{fc > 0 ? `+${money(fc)}` : "—"}
 		</span>
 	</>
@@ -261,15 +259,13 @@ export const CashHoverCard = ({ d }: { d: ChartHoverDatum }) => (
 			</span>
 			<FlowCells
 				label="entradas"
-				color="var(--cyan)"
-				fcColor="#99f6e4"
+				color="var(--inflow)"
 				real={d.realIn}
 				fc={d.fcIn}
 			/>
 			<FlowCells
 				label="saídas"
-				color="var(--rose)"
-				fcColor="#fda4af"
+				color="var(--outflow)"
 				real={d.realOut}
 				fc={d.fcOut}
 			/>

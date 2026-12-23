@@ -146,12 +146,12 @@ export const FilterBar = ({
 					⌕
 				</span>
 				<input
-					placeholder="search transactions…"
+					placeholder="buscar lançamento…"
 					value={textInput}
 					onChange={handleTextChange}
 					className="mono"
 					style={{ ...inputStyle, paddingLeft: 26, width: "100%" }}
-					aria-label="text search"
+					aria-label="buscar por texto"
 				/>
 			</div>
 
@@ -160,12 +160,12 @@ export const FilterBar = ({
 			{/* Structural filters */}
 			<input
 				list="phai-cats"
-				placeholder="category…"
+				placeholder="categoria…"
 				value={ui.categoryFilter ?? ""}
 				onChange={handleCategoryChange}
 				className="mono"
 				style={{ ...inputStyle, color: "var(--cyan)", width: 150 }}
-				aria-label="filter by category"
+				aria-label="filtrar por categoria"
 			/>
 
 			{/* Account filter */}
@@ -175,9 +175,9 @@ export const FilterBar = ({
 					onChange={handleAccountChange}
 					className="mono"
 					style={selectStyle}
-					aria-label="account"
+					aria-label="conta"
 				>
-					<option value="">all · accounts</option>
+					<option value="">todas as contas</option>
 					{accounts.map((a) => (
 						<option key={a.id} value={a.id}>
 							{a.label || a.id}
@@ -193,9 +193,9 @@ export const FilterBar = ({
 					onChange={handleOwnerChange}
 					className="mono"
 					style={selectStyle}
-					aria-label="owner"
+					aria-label="pessoa"
 				>
-					<option value="">all · owners</option>
+					<option value="">todas as pessoas</option>
 					{owners.map((o) => (
 						<option key={o} value={o}>
 							{o}
@@ -212,28 +212,28 @@ export const FilterBar = ({
 				color="var(--amber)"
 				onClick={toggleInstallments}
 			>
-				installments
+				parcelas
 			</ToggleBtn>
 			<ToggleBtn
 				active={ui.subscriptionsOnly}
 				color="var(--cyan)"
 				onClick={toggleSubscriptions}
 			>
-				subscriptions
+				assinaturas
 			</ToggleBtn>
 			<ToggleBtn
 				active={ui.uncategorizedOnly}
 				color="var(--rose)"
 				onClick={toggleUncategorized}
 			>
-				uncategorized
+				sem categoria
 			</ToggleBtn>
 			<ToggleBtn
 				active={ui.unreviewedOnly}
 				color="var(--purple)"
 				onClick={toggleUnreviewed}
 			>
-				unreviewed
+				a revisar
 			</ToggleBtn>
 
 			<FilterDivider />
@@ -261,7 +261,7 @@ export const FilterBar = ({
 						borderColor: "var(--rose)",
 					}}
 				>
-					× clear
+					× limpar
 				</button>
 			)}
 		</div>
@@ -291,21 +291,21 @@ export const FilterSummary = ({
 		}}
 	>
 		<span>
-			{count} transaction{count !== 1 ? "s" : ""}
+			{count} {count === 1 ? "lançamento" : "lançamentos"}
 		</span>
 		{selectedCount != null && selectedCount > 0 && (
 			<span style={{ color: "var(--purple)" }}>
-				{selectedCount} selected
+				{selectedCount} selecionados
 			</span>
 		)}
 		{saidas > 0 && (
 			<span style={{ color: "var(--rose)" }}>
-				expenses {formatMoneyNumber(-saidas)}
+				saídas {formatMoneyNumber(-saidas)}
 			</span>
 		)}
 		{entradas > 0 && (
 			<span style={{ color: "var(--cyan)" }}>
-				income {formatMoneyNumber(entradas)}
+				entradas {formatMoneyNumber(entradas)}
 			</span>
 		)}
 		{(saidas > 0 || entradas > 0) && (
@@ -314,7 +314,7 @@ export const FilterSummary = ({
 					color: entradas - saidas >= 0 ? "var(--green)" : "var(--rose)",
 				}}
 			>
-				net {entradas - saidas >= 0 ? "+" : ""}
+				resultado {entradas - saidas >= 0 ? "+" : ""}
 				{formatMoneyNumber(entradas - saidas)}
 			</span>
 		)}

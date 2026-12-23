@@ -1,6 +1,6 @@
 import { queryDb } from "@livestore/livestore";
 import { useStore, useQuery, useClientDocument } from "@livestore/react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { events, tables } from "../livestore/schema";
 import {
 	useChartSeed,
@@ -27,7 +27,8 @@ import {
 import { PlanningChart } from "./PlanningChart";
 import { MonthDetail } from "./MonthDetail";
 import { CardsPanel } from "./CardsPanel";
-import { CashDecisionPanel, type CashWhen } from "./cash/CashDecisionPanel";
+import { CashDecisionPanel } from "./cash/CashDecisionPanel";
+import { averageSpend, type CashWhen } from "./cash/monthStory";
 import { AccountBalances } from "./cash/AccountBalances";
 import { PlanilhaView } from "./planilha/PlanilhaView";
 import { numeric } from "../lib/format";
@@ -54,6 +55,8 @@ const scenarioChart$ = queryDb(
 	tables.scenarioChartMonths.orderBy("ordinal", "asc"),
 );
 const scenarioChanges$ = queryDb(tables.scenarioChanges);
+/** Stable empty list, so a month without forecasts does not re-render. */
+const NO_FORECASTS: ForecastView[] = [];
 const pendingWrites$ = queryDb(tables.pendingWrites);
 
 const monthOf = (date: string | null): string | null =>
@@ -193,6 +196,12 @@ export const Dashboard = () => {
 	const months = chartRows;
 	const currentMonth = currentMonthKey();
 	const selected = ui.selectedMonth ?? currentMonth;
+	const monthKeys = useMemo(() => months.map((m) => m.month), [months]);
+	const selectMonth = useCallback(
+		(month: string) => setUi({ selectedMonth: month }),
+		[setUi],
+	);
+	const mode = ui.detailMode || "planilha";
 
 	// Global keyboard shortcuts:
 	//   Alt+←/→  → previous / next month
@@ -334,7 +343,8 @@ export const Dashboard = () => {
 						<CashDecisionPanel
 							row={heroRow}
 							when={heroWhen}
-							compact={false}
+							averageSpend={averageSpend(months, currentMonth, heroRow.month)}
+							accounts={<AccountBalances />}
 							onStepMonth={(dir) => {
 								const idx = months.findIndex((m) => m.month === selected);
 								if (idx === -1) return;
@@ -349,12 +359,13 @@ export const Dashboard = () => {
 								return idx >= 0 && idx < months.length - 1;
 							})()}
 						/>
-						<AccountBalances />
 					</div>
 				) : null}
 			</div>
 
-			{/* ── Cash chart (subordinate to the hero; scrolls normally) ── */}
+			{/* ── Cash chart. The categories tab has its own month-by-month table,
+			    so it starts right after the hero instead of repeating the year. ── */}
+			{mode !== "categorias" && (
 			<div
 				style={{
 					maxWidth: "var(--container)",
@@ -368,7 +379,6 @@ export const Dashboard = () => {
 					<div className="fade-in-soft">
 					<PlanningChart
 						months={months}
-						forecastsByMonth={forecastsByMonth}
 						categorySeries={categorySeries}
 						subSeries={subSeries}
 						selectedMonth={selected}
@@ -381,6 +391,7 @@ export const Dashboard = () => {
 					</div>
 				)}
 			</div>
+			)}
 
 			{/* ── Month detail (sheet | categories | cards) ── */}
 			<div
@@ -422,7 +433,7 @@ export const Dashboard = () => {
 							↻ retry
 						</button>
 					</div>
-				) : (ui.detailMode || "planilha") === "planilha" ? (
+				) : mode === "planilha" ? (
 					<PlanilhaView
 						month={selected}
 						activeScenarioId={activeScenarioId}
@@ -430,7 +441,7 @@ export const Dashboard = () => {
 						onActivateScenario={(id) => setUi({ activeScenarioId: id })}
 						onScenarioMutated={() => setScenarioSeedNonce((n) => n + 1)}
 					/>
-				) : (ui.detailMode || "planilha") === "cartoes" ? (
+				) : mode === "cartoes" ? (
 					<div style={{ marginTop: 12 }}>
 						<CardsPanel
 							month={selected}
@@ -442,8 +453,11 @@ export const Dashboard = () => {
 				) : (
 					<MonthDetail
 						month={selected}
+						months={monthKeys}
+						currentMonth={currentMonth}
 						chart={months.find((m) => m.month === selected) ?? null}
-						forecasts={forecastsByMonth.get(selected) ?? []}
+						forecasts={forecastsByMonth.get(selected) ?? NO_FORECASTS}
+						onSelectMonth={selectMonth}
 					/>
 				)}
 			</div>

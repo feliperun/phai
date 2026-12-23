@@ -9,6 +9,8 @@ colors:
   amber: "#B45309"
   rose: "#E11D48"
   green: "#15803D"
+  inflow: "#2563EB"
+  outflow: "#EA6A1F"
   ink: "#15131F"
   muted: "#5B5B70"
   muted2: "#9A9AAE"
@@ -155,14 +157,18 @@ A bright **paper** canvas with focused, AA-contrast accents, each carrying one s
 | bg | `#FFFFFF` | Paper. Every page background. |
 | surface | `#F6F6FB` | Elevated cards/panels, just above the paper. |
 | purple | `#6D4AFF` | Intelligence / AI — the *ai* in phai. Primary interactive. |
-| cyan | `#0D9488` | Clarity / data — the *fi*. Positive financial signal / inflow. |
+| cyan | `#0D9488` | Clarity / data — the *fi*. Scenario overlays. |
 | amber | `#B45309` | Alerts. Used sparingly — only for things needing action. |
-| rose | `#E11D48` | Danger / expense — overspend, outflow, budget exceeded. |
-| green | `#15803D` | Success — within budget, positive balance, income. |
+| rose | `#E11D48` | Danger: a month that falls short, overspend, budget exceeded. |
+| green | `#15803D` | Success: a month with a surplus, within budget, positive balance. |
+| inflow | `#2563EB` | Money in. Bars and card edges, never text. |
+| outflow | `#EA6A1F` | Money out. Bars and card edges, never text. |
 | ink | `#15131F` | Primary text. High contrast on paper. (CSS var keeps the name `--white` for parity.) |
 | muted | `#5B5B70` | Secondary text, metadata. |
 | muted2 | `#9A9AAE` | Decorative only (hairlines, watermark φ). **Never body text** — see Accessibility. |
 | border | `#E5E3EF` | Card and panel edges. |
+
+Money in and money out have their own pair (blue and orange) so that green and rose are left to mean one thing: the month has a surplus, or it falls short. The pair also stays apart for color-blind readers (ΔE 31.6, against 10.2 for the teal and rose it replaces). What is still to come is the same color, hatched.
 
 ### token → CSS var
 
@@ -177,6 +183,8 @@ The same tokens drive the CLI palette, the web app, and the site. Keep these nam
 | amber | `--amber` | `#B45309` |
 | rose | `--rose` | `#E11D48` |
 | green | `--green` | `#15803D` |
+| inflow | `--inflow` | `#2563EB` |
+| outflow | `--outflow` | `#EA6A1F` |
 | ink | `--white` | `#15131F` |
 | muted | `--muted` | `#5B5B70` |
 | muted2 | `--muted2` | `#9A9AAE` |
@@ -191,6 +199,8 @@ The same tokens drive the CLI palette, the web app, and the site. Keep these nam
   --amber: #b45309;
   --rose: #e11d48;
   --green: #15803d;
+  --inflow: #2563eb;
+  --outflow: #ea6a1f;
   --white: #15131f; /* primary ink — name kept for parity */
   --muted: #5b5b70;
   --muted2: #9a9aae;
@@ -239,6 +249,7 @@ The app is **LiveStore-first**: reads are reactive queries over an in-browser SQ
 - **Filters with live sums.** A persistent filter bar drives the list: by **category**, **unreviewed only**, **subscriptions** (`assinaturas`), and **installments** (`payment_status = installment`). Every active filter shows the **running sum of expenses / income** for the current selection, recomputed reactively from LiveStore (no round-trip).
 - **Drag-and-drop planning.** Manual forecast expenses (everything **except** card installments and subscriptions) are **draggable between months** on the chart/plan. Dropping re-dates the forecast; the bars, the projected balance line, and all totals **update in real time** as you drag. The write flushes in the background. Installments and subscriptions are visually locked (not draggable).
 - **Running totals everywhere.** Sums (per filter, per month, projected close) are derived queries — they recompute the instant the underlying data changes, including mid-drag.
+- **Categories: the year first, then the month.** The tab opens on a month-by-month table of every category, headed by its conclusion. Picking an amount opens that category in that month, below the table. Each column adds up to the month's bar in the chart, and the running month stays out of the average.
 
 The φ remains the anchor in the header (small, gradient), but the app is a workspace — the data is the hero here, not the glyph.
 

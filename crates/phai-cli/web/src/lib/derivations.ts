@@ -63,11 +63,11 @@ export const COMMITMENT_TIERS: readonly CommitmentTier[] = [
 	"variable",
 ];
 
-/** Short labels for the planning/sheet/treemap surfaces (UI chrome is English). */
+/** Short labels for the sheet and category surfaces. */
 export const COMMITMENT_TIER_LABELS: Record<CommitmentTier, string> = {
-	locked: "locked",
-	cancellable: "cancellable",
-	variable: "variable",
+	locked: "fixa",
+	cancellable: "cancelável",
+	variable: "variável",
 };
 
 /** Filters that can be applied to a transaction list. */

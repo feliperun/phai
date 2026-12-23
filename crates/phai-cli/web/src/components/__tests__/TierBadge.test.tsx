@@ -14,16 +14,16 @@ describe("TierBadge", () => {
 		render(<TierBadge tier="locked" />);
 		render(<TierBadge tier="cancellable" />);
 		render(<TierBadge tier="variable" />);
-		expect(screen.getByText("locked")).toBeTruthy();
-		expect(screen.getByText("cancellable")).toBeTruthy();
-		expect(screen.getByText("variable")).toBeTruthy();
+		expect(screen.getByText("fixa")).toBeTruthy();
+		expect(screen.getByText("cancelável")).toBeTruthy();
+		expect(screen.getByText("variável")).toBeTruthy();
 		expect(screen.getByText(TIER_ICON.locked)).toBeTruthy();
 	});
 
 	it("hides the label in compact mode but keeps it in the tooltip", () => {
 		const { container } = render(<TierBadge tier="locked" compact />);
-		expect(screen.queryByText("locked")).toBeNull();
+		expect(screen.queryByText("fixa")).toBeNull();
 		expect(screen.getByText(TIER_ICON.locked)).toBeTruthy();
-		expect(container.querySelector('[title="tier: locked"]')).toBeTruthy();
+		expect(container.querySelector('[title="despesa fixa"]')).toBeTruthy();
 	});
 });
