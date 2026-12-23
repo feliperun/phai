@@ -96,6 +96,3 @@ proposed → active → superseded
 | [0042](0042-postgres-storage-backend.md) | Postgres storage backend as the single end-state database | superseded in part by [0043](0043-postgres-only-persistence.md) |
 | [0043](0043-postgres-only-persistence.md) | Postgres as the single persistence; SQLite and BigQuery removed | active |
 
----
-
-*The structure of these docs — the AGENTS.md workflow, the `docs/` layout, and the ADR format — is inspired by [tolaria](https://github.com/refactoringhq/tolaria).*
