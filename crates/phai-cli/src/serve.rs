@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::IsTerminal as _;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -3982,10 +3983,6 @@ pub async fn run(port: u16) -> Result<()> {
     let (paths, config) = load_config().await?;
     let paths = Arc::new(paths);
 
-    if !cfg!(debug_assertions) && crate::serve_lock::is_production_port(port) {
-        crate::serve_lock::acquire(&paths.data_dir, port).await?;
-    }
-
     let config: AppConfig = config;
     let bridge_identity = Arc::new(bridge_identity_response(&config));
 
@@ -4089,25 +4086,23 @@ pub async fn run(port: u16) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .with_context(|| {
-            if port < 1024 {
-                format!("falha ao escutar em {addr} — a porta {port} é privilegiada; rode com sudo")
-            } else {
-                format!("falha ao escutar em {addr}")
-            }
+            format!(
+                "falha ao escutar em {addr}. Se o phai já roda como serviço, abra \
+                 http://{LOCAL_APP_HOST}:{port} ou escolha outra porta com --port"
+            )
         })?;
 
-    // Port 80 is implicit in the URL the browser shows.
-    let url = if port == 80 {
-        format!("http://{LOCAL_APP_HOST}")
-    } else {
-        format!("http://{LOCAL_APP_HOST}:{port}")
-    };
+    let url = format!("http://{LOCAL_APP_HOST}:{port}");
     println!("🌐 phai em {url}");
     if cfg!(debug_assertions) {
         println!("   (build debug — log de operações ativo)");
     }
     println!("   Pressione Ctrl+C para parar");
-    open_browser(&url);
+    // launchd restarts the agent on its own (update, crash, login): only a
+    // person who typed the command wants a window.
+    if std::io::stdout().is_terminal() {
+        open_browser(&url);
+    }
 
     local
         .run_until(async move {
@@ -4117,10 +4112,6 @@ pub async fn run(port: u16) -> Result<()> {
                 .context("servidor web parou")
         })
         .await?;
-
-    if !cfg!(debug_assertions) && crate::serve_lock::is_production_port(port) {
-        crate::serve_lock::release(&paths.data_dir, port);
-    }
 
     Ok(())
 }
@@ -4281,20 +4272,6 @@ fn open_browser(url: &str) {
     open_in_default_browser(url);
 }
 
-/// A `Command` scoped to the invoking user when running under `sudo`, so the
-/// browser attaches to their desktop session instead of root's.
-fn user_scoped_command(program: &str) -> std::process::Command {
-    use std::process::Command;
-    match std::env::var("SUDO_USER") {
-        Ok(user) if !user.is_empty() => {
-            let mut cmd = Command::new("sudo");
-            cmd.args(["-u", &user, program]);
-            cmd
-        }
-        _ => Command::new(program),
-    }
-}
-
 /// Try to launch the first available Chromium-family browser in `--app` mode.
 /// Returns `true` once one launches successfully.
 #[cfg(target_os = "macos")]
@@ -4303,7 +4280,7 @@ fn open_in_app_mode(url: &str) -> bool {
     for app in APP_MODE_BROWSERS {
         // `open -na "App" --args --app=<url>`: `open` exits non-zero when the
         // app bundle is missing, so a successful status means it launched.
-        let launched = user_scoped_command("open")
+        let launched = std::process::Command::new("open")
             .args(["-na", app, "--args", &flag])
             .status()
             .map(|s| s.success())
@@ -4320,7 +4297,7 @@ fn open_in_app_mode(url: &str) -> bool {
     let flag = app_mode_flag(url);
     for bin in APP_MODE_BROWSERS {
         // A missing executable makes `spawn` fail with `NotFound`; try the next.
-        if user_scoped_command(bin).arg(&flag).spawn().is_ok() {
+        if std::process::Command::new(bin).arg(&flag).spawn().is_ok() {
             return true;
         }
     }
@@ -4342,7 +4319,7 @@ fn open_in_default_browser(url: &str) {
         return;
     }
     let result = if cfg!(target_os = "macos") {
-        user_scoped_command("open").arg(url).spawn()
+        std::process::Command::new("open").arg(url).spawn()
     } else if cfg!(target_os = "linux") {
         // Try xdg-open first (X11/Wayland with xdg-utils)
         let xdg = Command::new("xdg-open").arg(url).spawn();
@@ -4598,30 +4575,6 @@ mod tests {
     fn app_mode_browsers_prefer_chrome_first() {
         // Chrome is the most widely installed Chromium browser → try it first.
         assert!(APP_MODE_BROWSERS[0].to_lowercase().contains("chrome"));
-    }
-
-    #[test]
-    fn user_scoped_command_wraps_in_sudo_when_sudo_user_set() {
-        // SAFETY: single-threaded test; env is restored before returning.
-        let prev = std::env::var("SUDO_USER").ok();
-        std::env::set_var("SUDO_USER", "alice");
-        let cmd = user_scoped_command("open");
-        assert_eq!(cmd.get_program(), "sudo");
-        let args: Vec<_> = cmd
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(args, vec!["-u", "alice", "open"]);
-
-        std::env::remove_var("SUDO_USER");
-        let plain = user_scoped_command("open");
-        assert_eq!(plain.get_program(), "open");
-        assert_eq!(plain.get_args().count(), 0);
-
-        match prev {
-            Some(v) => std::env::set_var("SUDO_USER", v),
-            None => std::env::remove_var("SUDO_USER"),
-        }
     }
 
     #[test]

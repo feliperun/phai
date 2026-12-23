@@ -16,7 +16,7 @@ The CLI is one statically-linked binary distributed via `install.sh` and `cargo 
 
 This shapes everything else. New features that would require a long-running process, a sidecar, or a build step on the user's machine are rejected by default.
 
-The exception is the installed `phai serve` production daemon: one official process per machine runs on port 80 and serves both the desktop shell on localhost and other devices on the LAN. High ports are reserved for development, preview and tests, and release builds use a `serve-80.lock` file in the configured data directory to hand over port-80 ownership before binding.
+The exception is the installed `phai serve`: one launchd user agent per Mac, on port 4317, bound to loopback and running as the logged-in user ([ADR-0044](adr/0044-user-agent-daemon.md)). It needs no root, so it can be restarted or reinstalled at any time without an admin prompt.
 
 ### 3. Decimal precision, always
 

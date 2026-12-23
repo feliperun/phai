@@ -15,7 +15,7 @@ use phai_core::models::{
     ForecastRecord, ForecastVsActualRow, RuleRecord, TransactionRecord,
 };
 use phai_core::pluggy::{sync_pluggy, SyncPluggyParams};
-use phai_core::rules::{apply_rules_with_facts, compile_rules};
+use phai_core::rules::compile_rules;
 use phai_core::splits::{
     build_split_records, parse_split_payload, validate_split_payload, SplitPayload, SplitPreview,
 };
@@ -48,7 +48,6 @@ mod serve;
 mod serve_assets;
 mod serve_cache;
 mod serve_install;
-mod serve_lock;
 mod sync_notify;
 mod update;
 mod update_state;
@@ -161,8 +160,8 @@ enum Commands {
     Serve {
         #[arg(
             long,
-            default_value_t = 80,
-            help = "porta do servidor web (80 = http://phai.localhost; portas <1024 exigem sudo)"
+            default_value_t = serve_install::DEFAULT_PORT,
+            help = "porta do servidor web"
         )]
         port: u16,
         #[command(subcommand)]
@@ -182,11 +181,10 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum ServeCommand {
-    /// Install a launchd agent (or, with --system, a root daemon) so the web
-    /// app runs at login/boot and stays up.
+    /// Install a launchd agent so the web app runs at login and stays up.
     Install(serve_install::InstallArgs),
-    /// Stop and remove the launchd agent (or, with --system, the root daemon).
-    Uninstall(serve_install::UninstallArgs),
+    /// Stop and remove the launchd agent.
+    Uninstall,
 }
 
 #[derive(Subcommand)]
@@ -3261,7 +3259,7 @@ async fn run_command(command: Option<Commands>) -> Result<()> {
         Some(Commands::Serve { port, command }) => match command {
             None => serve::run(port).await,
             Some(ServeCommand::Install(args)) => serve_install::install(args),
-            Some(ServeCommand::Uninstall(args)) => serve_install::uninstall(args),
+            Some(ServeCommand::Uninstall) => serve_install::uninstall(),
         },
         Some(Commands::Notify { command }) => match command {
             NotifyCommand::Whatsapp(args) => notify_whatsapp(args).await,
@@ -3540,28 +3538,13 @@ async fn admin_reclassify(args: ReclassifyArgs) -> Result<()> {
     let mut audit = Vec::new();
 
     for item in &items {
-        let rule_application = apply_rules_with_facts(
-            &item.raw_description,
-            Some(item.amount),
-            Some(item.transaction_id.as_str()),
-            item.category_id.clone(),
-            item.category_id.is_some(),
-            &compiled_rules,
-        );
+        let Some(rule_application) = relabel_cmd::reclassification(item, &compiled_rules) else {
+            unchanged += 1;
+            continue;
+        };
         let new_category_id = rule_application.category_id;
         let new_source = rule_application.category_source;
         let new_context = rule_application.context;
-
-        if new_source != "rule" {
-            unchanged += 1;
-            continue;
-        }
-
-        let cat_changed = new_category_id != item.category_id;
-        if !cat_changed && new_context.is_none() {
-            unchanged += 1;
-            continue;
-        }
 
         if args.dry_run {
             println!(

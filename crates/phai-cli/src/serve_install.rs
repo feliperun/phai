@@ -1,53 +1,27 @@
 //! `phai serve install` / `uninstall` — run the web app at login (macOS).
 //!
-//! Production has exactly one daemon, on port 80 (ADR-0040): the desktop app
-//! and a plain browser both point there. Two flavors, chosen by the
-//! *effective port*, not just the `--system` flag:
+//! One flavor (ADR-0044): a launchd *agent* in the `gui/<uid>` domain, serving
+//! on port 4317 as the logged-in user. No root, no admin prompt, so the owner
+//! (or an agent acting for them) can install, restart and remove it at will.
+//! Ports below 1024 are refused: a user agent cannot bind them.
 //!
-//! - **System daemon** (port 80, the default) — a launchd *daemon* at
-//!   `/Library/LaunchDaemons/run.phai.serve.plist`, owned `root:wheel`, loaded
-//!   into the `system` domain. Required to bind port 80
-//!   (`http://phai.localhost/`). The privileged steps run through a *single*
-//!   native macOS admin-auth prompt (`osascript … with administrator
-//!   privileges`) rather than a hand-typed `sudo` sequence — see ADR-0029.
-//! - **User agent** (explicit `--port` above 1024, e.g. dev/preview/test) — a
-//!   launchd *agent* in the `gui/<uid>` domain. No sudo, no profiles, fully
-//!   removed by `uninstall`. A user agent cannot bind privileged ports
-//!   (< 1024); on port 80 it would crash-loop with `Permission denied`, so
-//!   `install()` always routes a privileged port through the system daemon
-//!   regardless of `--system`.
+//! Artifacts owned by these commands:
 //!
-//! Artifacts owned by these commands (ADR-0028, ADR-0029, ADR-0040):
-//!
-//! 1. **launchd agent/daemon** — launchd keeps `phai serve` alive (RunAtLoad +
+//! 1. **launchd agent** — launchd keeps `phai serve` alive (RunAtLoad +
 //!    KeepAlive) and restarts it across crashes and reboots. The plist points
 //!    at the absolute path of the current binary; the self-updater replaces
 //!    that path atomically, so it always starts whatever version is installed.
 //!    A custom `PHAI_CONFIG_DIR`/`FINANCE_OS_*` in effect at install time is
 //!    captured into the plist so the service serves the same store the user
-//!    installed from. The system daemon additionally captures `HOME` (a root
-//!    process inherits none of the user's environment) so the config and the
-//!    planning sheet's Google credential resolve, and runs with
-//!    `--no-auto-update`.
-//! 2. **Launcher app** `~/Applications/Phai.app`. On the production port (80)
-//!    this is the **native desktop app** — a chromeless Pake/Tauri WKWebView
-//!    shell downloaded from the release (ADR-0039), baked to
-//!    `http://phai.localhost` (ADR-0040), with its own window and Dock icon,
-//!    no browser involved. On other ports (dev/preview) — or if the download
-//!    fails — it falls back to a minimal bundle whose executable opens the web
-//!    app in a Chromium `--app` window / the default browser. Either way the
-//!    launchd service is already running, so clicking the φ icon just opens
-//!    the app; "installing phai" ends with something clickable.
-//!
-//! ## Security trade-off (system daemon)
-//!
-//! The root daemon executes the per-user binary at `~/.local/bin/phai`, which
-//! is writable by the (non-root) user. On a multi-user machine that is a local
-//! privilege-escalation vector: anyone who can write that path gets code
-//! execution as root at next launch. We accept this on a single-admin personal
-//! Mac because it preserves `phai self update` (the updater rewrites that same
-//! user-writable path in place). A signed/notarized `.pkg` that installs into a
-//! root-owned location is the intended future hardening (see ADR-0029).
+//!    installed from.
+//! 2. **Launcher app** `~/Applications/Phai.app`. On the default port this is
+//!    the **native desktop app** — a chromeless Pake/Tauri WKWebView shell
+//!    downloaded from the release (ADR-0039), baked to
+//!    `http://localhost:4317`, with its own window and Dock icon, no browser
+//!    involved. On other ports — or if the download fails — it falls back to a
+//!    minimal bundle whose executable opens the web app in a Chromium `--app`
+//!    window / the default browser. Either way the launchd service is already
+//!    running, so clicking the φ icon just opens the app.
 
 use anyhow::{bail, Context, Result};
 use clap::Args;
@@ -57,36 +31,20 @@ use std::process::Command;
 const AGENT_LABEL: &str = "run.phai.serve";
 const ICON_BYTES: &[u8] = include_bytes!("../assets/Phai.icns");
 
-/// Absolute path of the system LaunchDaemon plist (`--system`).
-const SYSTEM_DAEMON_PLIST: &str = "/Library/LaunchDaemons/run.phai.serve.plist";
+/// The root LaunchDaemon that releases up to 6.0 installed on port 80. Never
+/// written anymore; `install` only checks for a leftover one.
+const LEGACY_ROOT_DAEMON_PLIST: &str = "/Library/LaunchDaemons/run.phai.serve.plist";
 
-/// Port the native desktop app (ADR-0039) is baked to pair with — the single
-/// production daemon (ADR-0040). Any other port is dev/preview/test and gets
-/// the plain browser-launcher bundle instead.
-const DESKTOP_PAIR_PORT: u16 = 80;
+/// The port `phai serve` uses by default, and the one the native desktop app
+/// (ADR-0039) is baked to open. Unprivileged on purpose (ADR-0044).
+pub const DEFAULT_PORT: u16 = 4317;
 
 #[derive(Args, Debug)]
 pub struct InstallArgs {
-    /// Port the service serves on. Default: 80, the single production daemon
-    /// (http://phai.localhost) that the desktop app and browser both use.
-    /// An explicit high port (e.g. --port 4317) installs a no-sudo user agent
-    /// for development/preview instead.
-    #[arg(long)]
-    pub port: Option<u16>,
-
-    /// Force a root LaunchDaemon install via one macOS admin-auth prompt, even
-    /// for an explicit high port. Port 80 always goes through the root daemon
-    /// regardless of this flag — a user agent cannot bind it.
-    #[arg(long)]
-    pub system: bool,
-}
-
-#[derive(Args, Debug)]
-pub struct UninstallArgs {
-    /// Remove the root LaunchDaemon (installed with `--system`) via one macOS
-    /// admin-auth prompt, instead of the user agent.
-    #[arg(long)]
-    pub system: bool,
+    /// Port the service serves on (1024 or above). The desktop app opens the
+    /// default one; any other port gets a launcher that opens the browser.
+    #[arg(long, default_value_t = DEFAULT_PORT)]
+    pub port: u16,
 }
 
 fn home() -> Result<PathBuf> {
@@ -107,19 +65,9 @@ fn log_path() -> Result<PathBuf> {
     Ok(home()?.join("Library/Logs/phai/serve.log"))
 }
 
-/// Log path for the root daemon. A root process cannot write the user's
-/// `~/Library/Logs`, so the system daemon logs under the machine-wide tree.
-fn system_log_path() -> PathBuf {
-    PathBuf::from("/Library/Logs/phai/serve.log")
-}
-
-/// The URL the launcher opens. Port 80 gets the friendly host.
+/// The URL the launcher opens.
 fn app_url(port: u16) -> String {
-    if port == 80 {
-        "http://phai.localhost/".to_string()
-    } else {
-        format!("http://localhost:{port}/")
-    }
+    format!("http://localhost:{port}/")
 }
 
 fn xml_escape(s: &str) -> String {
@@ -138,58 +86,6 @@ fn captured_env() -> Vec<(String, String)> {
     .into_iter()
     .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
     .collect()
-}
-
-/// Env for the root daemon: the captured config dirs plus `HOME`. A root
-/// process inherits none of the user's environment, so without `HOME` the
-/// on-disk config and planning sheet credential would not resolve.
-fn captured_system_env(home: &Path) -> Vec<(String, String)> {
-    let mut env = vec![("HOME".to_string(), home.display().to_string())];
-    env.extend(captured_env());
-    env
-}
-
-/// Single-quote a string for safe inclusion in a `/bin/sh` command, closing and
-/// reopening the quote around any embedded `'`. The result is injection-proof:
-/// no shell metacharacter inside `s` is interpreted.
-fn sh_single_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-/// Build the `/bin/sh` command that installs the root daemon: create the log
-/// dir, copy the staged plist into place, fix ownership/mode, then reload it.
-/// Run as root via `osascript … with administrator privileges`. `staged` is a
-/// temp file holding the plist body; `log_dir` is where the daemon writes its
-/// log. Every path is single-quoted so spaces and metacharacters are safe.
-fn system_install_shell(staged: &Path, dest: &str, log_dir: &Path) -> String {
-    let staged = sh_single_quote(&staged.display().to_string());
-    let dest = sh_single_quote(dest);
-    let log_dir = sh_single_quote(&log_dir.display().to_string());
-    format!(
-        "mkdir -p {log_dir} && cp {staged} {dest} && \
-         chown root:wheel {dest} && chmod 644 {dest} && \
-         (launchctl bootout system/{label} 2>/dev/null || true) && \
-         launchctl bootstrap system {dest}",
-        label = AGENT_LABEL,
-    )
-}
-
-/// Build the `/bin/sh` command that removes the root daemon: bootout (ignore
-/// failure) then delete the plist. Run as root via osascript.
-fn system_uninstall_shell(dest: &str) -> String {
-    let dest = sh_single_quote(dest);
-    format!(
-        "(launchctl bootout system/{label} 2>/dev/null || true) && rm -f {dest}",
-        label = AGENT_LABEL,
-    )
-}
-
-/// Wrap a `/bin/sh` command so `osascript` runs it as root behind the native
-/// admin-auth dialog. The inner command is embedded as an AppleScript string
-/// literal, so we escape AppleScript's `\` and `"`.
-fn osascript_admin(shell_cmd: &str) -> String {
-    let applescript_literal = shell_cmd.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("do shell script \"{applescript_literal}\" with administrator privileges")
 }
 
 /// `<key>EnvironmentVariables</key>` block, or empty when nothing is captured.
@@ -212,31 +108,6 @@ fn env_block(env: &[(String, String)]) -> String {
 
 /// launchd property list for the serve agent (user domain).
 fn agent_plist(exe: &Path, port: u16, log: &Path, env: &[(String, String)]) -> String {
-    serve_plist(exe, port, log, env, &[])
-}
-
-/// launchd property list for the root serve daemon (`--system`).
-///
-/// Identical shape to the user agent plus `--no-auto-update` (the root daemon
-/// must not rewrite its own binary) and a captured `HOME` so a root process
-/// resolves the user's config and planning sheet credential.
-fn system_daemon_plist(exe: &Path, port: u16, log: &Path, env: &[(String, String)]) -> String {
-    serve_plist(exe, port, log, env, &["--no-auto-update"])
-}
-
-/// Shared plist body. `extra_args` are appended to `ProgramArguments` after the
-/// `--port N` pair (e.g. `--no-auto-update` for the root daemon).
-fn serve_plist(
-    exe: &Path,
-    port: u16,
-    log: &Path,
-    env: &[(String, String)],
-    extra_args: &[&str],
-) -> String {
-    let extra: String = extra_args
-        .iter()
-        .map(|a| format!("\n      <string>{}</string>", xml_escape(a)))
-        .collect();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -249,7 +120,7 @@ fn serve_plist(
       <string>{exe}</string>
       <string>serve</string>
       <string>--port</string>
-      <string>{port}</string>{extra}
+      <string>{port}</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
@@ -320,35 +191,11 @@ fn app_launcher_script(url: &str) -> String {
     )
 }
 
-fn launcher_url(port: u16, system_daemon_installed: bool) -> String {
-    app_url(if system_daemon_installed { 80 } else { port })
-}
-
 fn launchctl(args: &[&str]) -> Result<std::process::Output> {
     Command::new("launchctl")
         .args(args)
         .output()
         .context("failed to run launchctl")
-}
-
-/// Run `shell_cmd` as root behind the native macOS admin-auth dialog. Returns
-/// an error if the user cancels the prompt or the privileged command fails.
-fn run_admin(shell_cmd: &str) -> Result<()> {
-    let script = osascript_admin(shell_cmd);
-    let out = Command::new("osascript")
-        .args(["-e", &script])
-        .output()
-        .context("failed to run osascript")?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let err = err.trim();
-        // osascript error -128 == user cancelled the auth dialog.
-        if err.contains("-128") {
-            bail!("admin authorization cancelled");
-        }
-        bail!("privileged step failed: {err}");
-    }
-    Ok(())
 }
 
 fn gui_domain() -> String {
@@ -372,10 +219,7 @@ fn write_app_bundle(port: u16) -> Result<PathBuf> {
     std::fs::write(contents.join("Info.plist"), app_info_plist())?;
     std::fs::write(resources.join("Phai.icns"), ICON_BYTES)?;
     let launcher = macos.join("phai-open");
-    std::fs::write(
-        &launcher,
-        app_launcher_script(&launcher_url(port, Path::new(SYSTEM_DAEMON_PLIST).exists())),
-    )?;
+    std::fs::write(&launcher, app_launcher_script(&app_url(port)))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -386,13 +230,13 @@ fn write_app_bundle(port: u16) -> Result<PathBuf> {
     Ok(bundle)
 }
 
-/// Install the clickable launcher for `port`. On the desktop pairing port
-/// (4317, the default user agent) this fetches the native Pake/Tauri app
+/// Install the clickable launcher for `port`. On the default port
+/// this fetches the native Pake/Tauri app
 /// (ADR-0039) from the matching release; on any other port — or if the download
 /// fails — it falls back to the browser launcher bundle, which adapts to the
 /// actual port.
 fn install_launcher(port: u16) -> Result<PathBuf> {
-    if port == DESKTOP_PAIR_PORT {
+    if port == DEFAULT_PORT {
         match install_desktop_app() {
             Ok(bundle) => return Ok(bundle),
             Err(e) => eprintln!(
@@ -407,7 +251,7 @@ fn install_launcher(port: u16) -> Result<PathBuf> {
 /// Download the native desktop app (`Phai.app.zip`) from the GitHub release and
 /// extract it into `~/Applications`, replacing any previous bundle. Tries the
 /// running binary's own version tag first, then `latest`. The app is a
-/// chromeless WKWebView shell baked to `http://phai.localhost` (ADR-0040),
+/// chromeless WKWebView shell baked to `http://localhost:4317` (ADR-0044),
 /// independent of the CLI version, so `latest` is a safe fallback.
 fn install_desktop_app() -> Result<PathBuf> {
     let bundle = app_bundle_path()?;
@@ -592,27 +436,8 @@ pub fn install(args: InstallArgs) -> Result<()> {
     if !cfg!(target_os = "macos") {
         bail!("phai serve install is macOS-only for now (launchd)");
     }
-    let port = resolve_install_port(args.port, args.system);
-    // A privileged port can only ever be bound by the root daemon — route it
-    // there regardless of `--system`, so the default (no flags) install lands
-    // on the single production daemon instead of crash-looping as a user
-    // agent with `Permission denied`.
-    if args.system || port < 1024 {
-        install_system(port)
-    } else {
-        install_user_agent(port)
-    }
-}
-
-/// Resolve the effective serve port: an explicit `--port` wins; otherwise every
-/// install defaults to 80, the single production daemon (`http://phai.localhost`,
-/// ADR-0040). Pass an explicit high port for a no-sudo dev/preview user agent.
-fn resolve_install_port(port: Option<u16>, _system: bool) -> u16 {
-    port.unwrap_or(80)
-}
-
-/// User-domain launchd agent (default). No sudo; cannot bind ports < 1024.
-fn install_user_agent(port: u16) -> Result<()> {
+    let port = args.port;
+    ensure_unprivileged(port)?;
     let exe = std::env::current_exe().context("cannot resolve current executable")?;
     let plist_path = agent_plist_path()?;
     let log = log_path()?;
@@ -655,70 +480,37 @@ fn install_user_agent(port: u16) -> Result<()> {
         let keys: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
         println!("   captured into the agent: {}", keys.join(", "));
     }
-    Ok(())
-}
-
-/// Root LaunchDaemon (`--system`) — the only way to bind port 80. All
-/// privileged steps run through a single native admin-auth prompt (ADR-0029).
-fn install_system(port: u16) -> Result<()> {
-    let exe = std::env::current_exe().context("cannot resolve current executable")?;
-    let home = home()?;
-    let log = system_log_path();
-    let env = captured_system_env(&home);
-
-    // Security: the root daemon executes the user-writable binary at
-    // `~/.local/bin/phai` — a local privilege-escalation vector on multi-user
-    // machines. Accepted on a single-admin personal Mac to preserve
-    // `phai self update`. See the module header and ADR-0029.
-    println!(
-        "⚠️  the root daemon runs {} as root — keep that path writable only by you.",
-        exe.display()
-    );
-
-    // Stage the plist in a temp file, then copy it into place as root. This
-    // keeps the osascript command short and avoids embedding the plist body.
-    let body = system_daemon_plist(&exe, port, &log, &env);
-    let staged = std::env::temp_dir().join("run.phai.serve.plist.staged");
-    std::fs::write(&staged, &body)
-        .with_context(|| format!("failed to stage plist at {}", staged.display()))?;
-
-    let log_dir = log.parent().unwrap_or(Path::new("/Library/Logs/phai"));
-    let shell = system_install_shell(&staged, SYSTEM_DAEMON_PLIST, log_dir);
-    let result = run_admin(&shell);
-    let _ = std::fs::remove_file(&staged);
-    result.context("installing the root daemon")?;
-
-    let bundle = write_app_bundle(port)?;
-    let url = app_url(port);
-
-    println!("✅ root LaunchDaemon installed: {SYSTEM_DAEMON_PLIST}");
-    println!("   serving {url} at boot (logs: {})", log.display());
-    println!("✅ launcher app: {}", bundle.display());
-    match pin_to_dock(&bundle) {
-        Ok(true) => println!("   pinned to the Dock — click the φ icon to open it."),
-        Ok(false) => println!("   already in the Dock — click the φ icon to open it."),
-        Err(e) => println!(
-            "   (couldn't pin to the Dock automatically: {e} — drag {} there yourself)",
-            bundle.display()
-        ),
+    if let Some(notice) = legacy_daemon_notice(Path::new(LEGACY_ROOT_DAEMON_PLIST)) {
+        eprintln!("{notice}");
     }
-    let keys: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
-    println!("   captured into the daemon: {}", keys.join(", "));
     Ok(())
 }
 
-pub fn uninstall(args: UninstallArgs) -> Result<()> {
+/// A launchd user agent cannot bind ports below 1024; it would crash-loop with
+/// `Permission denied`, so refuse before writing the plist.
+fn ensure_unprivileged(port: u16) -> Result<()> {
+    if port < 1024 {
+        bail!("port {port} needs root; pick 1024 or above (default {DEFAULT_PORT})");
+    }
+    Ok(())
+}
+
+/// What to tell a machine that still has the old root daemon: it would keep
+/// serving a second, stale copy of phai on port 80.
+fn legacy_daemon_notice(plist: &Path) -> Option<String> {
+    plist.exists().then(|| {
+        format!(
+            "⚠️  an old root daemon is still installed. Remove it with:\n   \
+             sudo launchctl bootout system/{AGENT_LABEL}; sudo rm {}",
+            plist.display()
+        )
+    })
+}
+
+pub fn uninstall() -> Result<()> {
     if !cfg!(target_os = "macos") {
         bail!("phai serve uninstall is macOS-only for now (launchd)");
     }
-    if args.system {
-        uninstall_system()
-    } else {
-        uninstall_user_agent()
-    }
-}
-
-fn uninstall_user_agent() -> Result<()> {
     let plist_path = agent_plist_path()?;
     let _ = launchctl(&["bootout", &format!("{}/{AGENT_LABEL}", gui_domain())]);
     let mut removed = Vec::new();
@@ -729,18 +521,6 @@ fn uninstall_user_agent() -> Result<()> {
     }
     remove_launcher_bundle(&mut removed)?;
     report_removed(removed, "agent and launcher");
-    Ok(())
-}
-
-/// Remove the root daemon (`--system`) via one admin-auth prompt, then remove
-/// the user-owned launcher bundle without elevation.
-fn uninstall_system() -> Result<()> {
-    let shell = system_uninstall_shell(SYSTEM_DAEMON_PLIST);
-    run_admin(&shell).context("removing the root daemon")?;
-
-    let mut removed = vec![SYSTEM_DAEMON_PLIST.to_string()];
-    remove_launcher_bundle(&mut removed)?;
-    report_removed(removed, "daemon and launcher");
     Ok(())
 }
 
@@ -795,7 +575,7 @@ mod tests {
     fn agent_plist_omits_env_block_when_nothing_captured() {
         let plist = agent_plist(
             Path::new("/usr/local/bin/phai"),
-            80,
+            4317,
             Path::new("/tmp/serve.log"),
             &[],
         );
@@ -806,7 +586,7 @@ mod tests {
     fn plist_escapes_xml_sensitive_paths() {
         let plist = agent_plist(
             Path::new("/Users/a&b/phai"),
-            80,
+            4317,
             Path::new("/tmp/serve.log"),
             &[],
         );
@@ -815,8 +595,7 @@ mod tests {
     }
 
     #[test]
-    fn launcher_opens_friendly_host_only_on_port_80() {
-        assert_eq!(app_url(80), "http://phai.localhost/");
+    fn launcher_opens_the_app_on_its_port() {
         assert_eq!(app_url(4317), "http://localhost:4317/");
         let script = app_launcher_script(&app_url(4317));
         assert!(script.starts_with("#!/bin/sh\n"));
@@ -826,31 +605,6 @@ mod tests {
         // …then fall back to the default browser.
         assert!(script.contains("exec /usr/bin/open \"$url\""));
         assert!(script.contains("url=\"http://localhost:4317/\""));
-    }
-
-    #[test]
-    fn launcher_prefers_friendly_host_when_system_daemon_exists() {
-        assert_eq!(launcher_url(4317, true), "http://phai.localhost/");
-        assert_eq!(launcher_url(4317, false), "http://localhost:4317/");
-    }
-
-    #[test]
-    fn resolve_install_port_defaults_by_mode_and_respects_explicit() {
-        // Default: every install targets the single production daemon on 80,
-        // regardless of --system.
-        assert_eq!(resolve_install_port(None, false), DESKTOP_PAIR_PORT);
-        assert_eq!(resolve_install_port(None, true), 80);
-        // Explicit --port always wins, in either mode.
-        assert_eq!(resolve_install_port(Some(9000), false), 9000);
-        assert_eq!(resolve_install_port(Some(8080), true), 8080);
-    }
-
-    #[test]
-    fn install_routes_privileged_port_through_system_daemon_regardless_of_flag() {
-        // A user agent cannot bind < 1024, so the default (no --system) install
-        // must still be routed to the root daemon once it resolves to port 80.
-        let port = resolve_install_port(None, false);
-        assert!(port < 1024, "default install must target a privileged port");
     }
 
     #[test]
@@ -908,83 +662,28 @@ mod tests {
     }
 
     #[test]
-    fn system_daemon_plist_has_label_port_no_auto_update_and_home() {
-        let plist = system_daemon_plist(
-            Path::new("/Users/alex/.local/bin/phai"),
-            80,
-            Path::new("/Library/Logs/phai/serve.log"),
-            &[
-                ("HOME".into(), "/Users/alex".into()),
-                ("PHAI_CONFIG_DIR".into(), "/Users/alex/cfg".into()),
-            ],
-        );
-        assert!(plist.contains("<string>run.phai.serve</string>"));
-        assert!(plist.contains("<string>/Users/alex/.local/bin/phai</string>"));
-        assert!(plist.contains("<string>--port</string>"));
-        assert!(plist.contains("<string>80</string>"));
-        // The root daemon must never rewrite its own binary.
-        assert!(plist.contains("<string>--no-auto-update</string>"));
-        // HOME is required so a root process resolves the user's config.
-        assert!(plist.contains("<key>HOME</key>"));
-        assert!(plist.contains("<string>/Users/alex</string>"));
-        assert!(plist.contains("<key>PHAI_CONFIG_DIR</key>"));
+    fn install_refuses_ports_that_need_root() {
+        assert!(ensure_unprivileged(80).is_err());
+        assert!(ensure_unprivileged(1023).is_err());
+        assert!(ensure_unprivileged(1024).is_ok());
+        assert!(ensure_unprivileged(DEFAULT_PORT).is_ok());
     }
 
     #[test]
-    fn user_agent_plist_has_no_no_auto_update_flag() {
-        let plist = agent_plist(
-            Path::new("/usr/local/bin/phai"),
-            80,
-            Path::new("/tmp/x.log"),
-            &[],
-        );
-        assert!(!plist.contains("--no-auto-update"));
+    fn leftover_root_daemon_is_reported_with_the_way_to_remove_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let plist = dir.path().join("run.phai.serve.plist");
+        assert!(legacy_daemon_notice(&plist).is_none());
+
+        std::fs::write(&plist, "").unwrap();
+        let notice = legacy_daemon_notice(&plist).unwrap();
+        assert!(notice.contains("launchctl bootout system/run.phai.serve"));
+        assert!(notice.contains(&plist.display().to_string()));
     }
 
     #[test]
-    fn sh_single_quote_neutralizes_metacharacters() {
-        assert_eq!(sh_single_quote("/tmp/plain"), "'/tmp/plain'");
-        // A space stays inside the quotes; a single quote is closed/reopened.
-        assert_eq!(sh_single_quote("/Users/a b/x"), "'/Users/a b/x'");
-        assert_eq!(sh_single_quote("a'b"), "'a'\\''b'");
-        // No way to break out: `$(...)`, `;`, `&&` are all literal.
-        let q = sh_single_quote("x; rm -rf / #$(whoami)");
-        assert!(q.starts_with('\'') && q.ends_with('\''));
-        assert!(!q.contains("'; rm"));
-    }
-
-    #[test]
-    fn system_install_shell_quotes_paths_with_spaces() {
-        let cmd = system_install_shell(
-            Path::new("/tmp/My Stage/run.phai.serve.plist"),
-            "/Library/LaunchDaemons/run.phai.serve.plist",
-            Path::new("/Library/Logs/phai"),
-        );
-        // Staged path with a space is single-quoted as one argument.
-        assert!(cmd.contains("'/tmp/My Stage/run.phai.serve.plist'"));
-        assert!(cmd.contains("chown root:wheel '/Library/LaunchDaemons/run.phai.serve.plist'"));
-        assert!(cmd.contains("chmod 644 '/Library/LaunchDaemons/run.phai.serve.plist'"));
-        assert!(cmd.contains("mkdir -p '/Library/Logs/phai'"));
-        assert!(cmd.contains("launchctl bootout system/run.phai.serve"));
-        assert!(cmd
-            .contains("launchctl bootstrap system '/Library/LaunchDaemons/run.phai.serve.plist'"));
-    }
-
-    #[test]
-    fn system_uninstall_shell_boots_out_then_removes() {
-        let cmd = system_uninstall_shell("/Library/LaunchDaemons/run.phai.serve.plist");
-        assert!(cmd.contains("launchctl bootout system/run.phai.serve"));
-        assert!(cmd.contains("rm -f '/Library/LaunchDaemons/run.phai.serve.plist'"));
-        // bootout must tolerate "not loaded" so uninstall is idempotent.
-        assert!(cmd.contains("|| true"));
-    }
-
-    #[test]
-    fn osascript_admin_wraps_and_escapes_for_applescript() {
-        let script = osascript_admin("cp 'a' 'b' && echo \"hi\"");
-        assert!(script.starts_with("do shell script \""));
-        assert!(script.ends_with("\" with administrator privileges"));
-        // The inner double quotes are escaped for the AppleScript string literal.
-        assert!(script.contains("echo \\\"hi\\\""));
+    fn desktop_build_script_opens_the_default_port() {
+        let script = include_str!("../../../scripts/build-desktop-app.sh");
+        assert!(script.contains(&format!(":-http://localhost:{DEFAULT_PORT}}}")));
     }
 }

@@ -200,8 +200,8 @@ phai admin relabel           Name past transactions without a description from t
 phai sync pluggy             Sync transactions from Pluggy
 phai report <subcommand>     See "Reports" above
 phai serve                   Start the web app — the interactive surface for review and forecasts
-phai serve install           Run the web app at login (launchd, port 4317) + a native desktop app (Phai.app) in ~/Applications (--system: root daemon on port 80 via one admin-auth prompt)
-phai serve uninstall         Remove the launchd agent and the launcher app (--system: remove the root daemon)
+phai serve install           Run the web app at login (launchd, port 4317) + a native desktop app (Phai.app) in ~/Applications
+phai serve uninstall         Remove the launchd agent and the launcher app
 phai mcp                     Serve read-only reports as MCP tools over stdio (Claude, IDEs, agents)
 phai tx upsert-manual        Add a manual transaction
 phai tx categorize           Assign category to a transaction
