@@ -1,6 +1,4 @@
 -- 040_transaction_tier.sql — per-transaction commitment-tier override.
--- Mirrors schema/sqlite/040_transaction_tier.sql. Postgres uses TIMESTAMPTZ
--- for the audit timestamp.
 --
 -- Per-transaction commitment-tier override (locked | cancellable | variable).
 -- Sparse: only transactions the user manually pins land here; every other

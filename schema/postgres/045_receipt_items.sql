@@ -1,7 +1,6 @@
 -- Migration 045: receipt items.
--- Mirrors the BigQuery receipt_items table from schema/bigquery/014_transaction_splits.sql
--- with native Postgres types: NUMERIC for quantities and prices, JSONB for
--- metadata, and TIMESTAMPTZ for audit timestamps.
+-- NUMERIC for quantities and prices, JSONB for metadata, and TIMESTAMPTZ for
+-- timestamps.
 --
 -- Receipt items reference their parent transaction and, when known, the split
 -- and split line they belong to. Idempotent: guarded CREATE TABLE / CREATE INDEX.

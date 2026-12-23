@@ -1,6 +1,5 @@
 -- Migration 018: enrichment foundation: idempotency column + CNPJ cache.
--- Mirrors schema/sqlite/018_enrichment.sql. The SQLite INTEGER 0/1 `found`
--- flag maps to native BOOLEAN, and JSON payloads map to JSONB.
+-- The `found` flag is BOOLEAN and the payload is JSONB.
 
 ALTER TABLE transactions ADD COLUMN IF NOT EXISTS enrichment_attempted_at TIMESTAMPTZ;
 

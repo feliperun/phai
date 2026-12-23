@@ -1,4 +1,4 @@
--- Mirrors schema/sqlite/005_refine_reporting_views.sql.
+-- Refined reporting views.
 
 DROP VIEW IF EXISTS v_monthly_spend;
 

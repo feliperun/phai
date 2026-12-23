@@ -1,6 +1,5 @@
 -- Migration 013: display labels on the effective transactions view.
--- Mirrors schema/sqlite/013_display_labels_view.sql. Postgres uses to_char
--- for month buckets and NUMERIC arithmetic for amounts.
+-- Postgres uses to_char for month buckets and NUMERIC arithmetic for amounts.
 
 DROP VIEW IF EXISTS v_daily_pulse;
 DROP VIEW IF EXISTS v_monthly_spend;

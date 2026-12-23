@@ -1,7 +1,6 @@
 -- Migration 029: route v_cashflow and v_card_summary through
 -- v_transactions_reportable to honour the legacy/manual <-> Pluggy dedup
 -- filter.
--- Mirrors schema/sqlite/029_dedup_cashflow_card_summary.sql.
 --
 -- Migration 028 rewrote these aggregates against `transactions` directly,
 -- which is correct for exact-integer SUM but silently dropped the dedup

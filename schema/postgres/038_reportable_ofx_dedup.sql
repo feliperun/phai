@@ -1,5 +1,4 @@
 -- Migration 038: fold the ofx-vs-pluggy dedup into v_transactions_reportable.
--- Mirrors schema/sqlite/038_reportable_ofx_dedup.sql.
 --
 -- The ofx-shadowed-by-pluggy dedup previously lived only in Rust report
 -- code, a second source of truth outside the view chain. Moving the dedup

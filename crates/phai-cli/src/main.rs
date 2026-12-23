@@ -9887,7 +9887,7 @@ mod tests {
     // ── Review save flow tests (headless) ─────────────────────────
 
     #[tokio::test]
-    async fn local_sqlite_save_upserts_and_updates_row() {
+    async fn save_upserts_and_updates_row() {
         let (_cluster, _config, store) = postgres_store().await;
 
         let tx = sample_review_row("alimentacao:mercado");

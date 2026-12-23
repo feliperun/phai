@@ -1,6 +1,5 @@
 -- Migration 006: harden schema for financial precision and performance.
--- Mirrors schema/sqlite/006_harden.sql. Where SQLite converts REAL to TEXT
--- decimal strings, Postgres converts DOUBLE PRECISION to exact NUMERIC.
+-- Converts DOUBLE PRECISION amounts to exact NUMERIC.
 -- Must drop all views before altering tables they reference.
 
 DROP VIEW IF EXISTS v_daily_pulse;

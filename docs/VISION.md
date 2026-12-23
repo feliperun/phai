@@ -36,7 +36,7 @@ phai addresses all four with the same architectural choice: **a local-or-persona
 
 The shape that breaks the cycle is not another UI. It is a system that:
 
-- **Owns the data.** Pluggy syncs into a database the user controls (SQLite on disk, or BigQuery in the user's GCP project).
+- **Owns the data.** Pluggy syncs into a database the user controls (their own Postgres).
 - **Exposes everything.** SQL is the API. The CLI is convenience. Reports are presets.
 - **Speaks both audiences.** Human reports are formatted for phone reading. `--raw` JSON exists for the same query.
 
@@ -88,9 +88,9 @@ Floats never touch an amount. `rust_decimal::Decimal` from the API to the databa
 
 Install: a `curl | bash` and you have `phai`. Update: the running binary fetches the next release, verifies the SHA-256, atomically swaps itself, and re-execs. No package manager. No upgrade ceremony. No version skew between machines.
 
-### Dual backend behind one trait
+### One database, reachable from every device
 
-Local-first via SQLite for the user who lives on one machine. BigQuery for the user with multiple devices. Same CLI, same reports — the `FinanceStore` trait makes the backend invisible to everything above storage.
+Postgres is the only store, on a machine the user owns. One device or several, the same database answers. An off-site copy is a scheduled push, not a second source of truth.
 
 ### Open source, exit-friendly
 
@@ -112,7 +112,7 @@ A single user runs `phai` on a laptop. Pluggy syncs nightly. Reports run on dema
 
 **Stage 2: Couples and households**
 
-The same runtime, deployed to BigQuery, becomes shared across two people. Category overrides land in a shared Sheet. Both users sync their accounts, and each row carries the actor that wrote it. Reports gain a "by actor" lens.
+The same database, reachable by both devices, becomes shared across two people. Category overrides land in a shared Sheet. Both users sync their accounts, and each row carries the actor that wrote it. Reports gain a "by actor" lens.
 
 **Stage 3: Indie operators**
 
@@ -138,7 +138,7 @@ Broader audiences follow as the install surface widens and the convention librar
 1. **The database is the source of truth.** Reports, agents, UIs are derivations. The database wins every disagreement.
 2. **Decimal precision, end-to-end.** `rust_decimal::Decimal` everywhere. No `f64` on money.
 3. **One binary, atomic update.** Single-binary install; in-place upgrade with SHA-256 verification.
-4. **Dual backend behind one trait.** SQLite local-first, BigQuery production. Same CLI, same reports.
+4. **One persistence behind one trait.** Postgres only. Domain code never sees SQL.
 5. **Categorization is a function.** Rules + views resolve effective category. Never stored on the row.
 6. **Human-friendly default, machine-friendly peer.** Every report has both a human and a `--raw` JSON shape.
 7. **Privacy is a code rule.** No personal data in shared source. Classification lives in runtime data.

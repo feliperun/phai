@@ -1,6 +1,6 @@
 -- 041_plan_scenario.sql — ADR-0037.
--- Mirrors schema/sqlite/041_plan_scenario.sql. Postgres uses JSONB for metadata,
--- NUMERIC for monetary amounts, and TIMESTAMPTZ for audit timestamps.
+-- Postgres uses JSONB for metadata,
+-- NUMERIC for monetary amounts, and TIMESTAMPTZ for timestamps.
 --
 -- Named what-if planning scenarios. A scenario is a set of typed deltas
 -- (`plan_change`) layered over the live forecast baseline at read time —

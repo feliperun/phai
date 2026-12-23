@@ -7,10 +7,10 @@ How to install phai, set it up, navigate the codebase, and find what you need.
 ## Prerequisites
 
 - **Rust 1.90+** (`rustup update stable`) — only if building from source.
-- **SQLite 3.x** — bundled in the binary; no external install needed for the local backend.
+- **PostgreSQL 17** — a database you own, local or remote. The tests also need its binaries (`PHAI_TEST_PG_BIN`).
 - **`git`** — required for development and Conventional Commit hygiene.
 - **Pluggy account + credentials** — needed to sync from Brazilian banks. Free tier covers personal use.
-- *(Optional)* **GCP project + service account** — only for the BigQuery backend.
+- *(Optional)* **Google service account** — only for the planning sheet.
 
 ## Install (end user)
 
@@ -83,7 +83,7 @@ cargo build --workspace
 cargo test --workspace
 ```
 
-`cargo test --workspace` runs both crates' tests. E2E tests live in `crates/phai-cli/tests/` and use a temporary SQLite directory (no network).
+`cargo test --workspace` runs both crates' tests. E2E tests live in `crates/phai-cli/tests/` and use a throwaway Postgres cluster (no network).
 
 ### The local feedback loop
 
@@ -143,8 +143,7 @@ phai/
 │   ├── phai-core/           Domain + storage + Pluggy + rules + splits + enrichment
 │   └── phai-cli/            Binary + report formatters + auto-update
 ├── schema/
-│   ├── sqlite/              Local backend migrations
-│   └── bigquery/            Production backend migrations (mirror semantics)
+│   └── postgres/            Migrations (the single persistence, ADR-0043)
 ├── integrations/openclaw/   AI assistant skill + wrapper
 ├── docs/
 │   ├── ARCHITECTURE.md      How the system is shaped
@@ -165,8 +164,8 @@ phai/
 
 **Pluggy sync errors out with 401.** Confirm `PLUGGY_CLIENT_ID` / `PLUGGY_CLIENT_SECRET` are set in the same shell. Tokens auto-refresh; persistent 401 means the credentials are wrong or the item is in a re-consent state — check the Pluggy dashboard.
 
-**BigQuery permission denied.** The service account needs both BigQuery Data Editor and BigQuery Job User (not just Data Viewer). The dataset must exist before `admin migrate`.
+**Postgres permission denied on `admin migrate`.** The role in `database_url` must own the tables or belong to the role that does. The database must exist before the first run.
 
 **Self-update loops or fails silently.** Set `FINANCE_OS_NO_AUTO_UPDATE=1` and run `phai self update` manually to see the diagnostic output. The update-state cache lives next to your DB; deleting `update-state.json` resets the 24h throttle.
 
-**`cargo test` complains about parallel SQLite access.** E2E tests use `serial_test` for a reason. If you added a new test, mark it `#[serial]` or use a unique tempdir per test.
+**`cargo test` cannot start Postgres.** Point `PHAI_TEST_PG_BIN` at the directory with `initdb` and `postgres`. On macOS, also set `LC_ALL=C`.

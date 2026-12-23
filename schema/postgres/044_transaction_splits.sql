@@ -1,11 +1,6 @@
 -- Migration 044: transaction splits and split review policies.
--- Mirrors the BigQuery split tables from schema/bigquery/014_transaction_splits.sql
--- with native Postgres types: NUMERIC for monetary amounts, JSONB for metadata,
--- and TIMESTAMPTZ for audit timestamps.
---
--- The four-table split/receipt feature is BigQuery-only at this point in the
--- migration trees, so this Postgres migration has no SQLite/BigQuery mirror
--- after 043. It carries every column that survives the BigQuery tree.
+-- NUMERIC for monetary amounts, JSONB for metadata, and TIMESTAMPTZ for
+-- timestamps.
 --
 -- Idempotent: guarded CREATE TABLE / CREATE INDEX.
 

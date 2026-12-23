@@ -65,8 +65,7 @@ const DEFAULT_TRANSACTIONS_LIMIT: usize = 5000;
 /// buffer. This is set intentionally rather than relying on axum's implicit
 /// 2 MB `DefaultBodyLimit`, which a future axum change or a route override could
 /// silently alter. 512 KB comfortably fits every JSON payload these endpoints
-/// accept — the largest are `POST /api/activate` (encrypted invite + base64
-/// service-account key, low tens of KB) and `POST /api/events` (a batch of
+/// accept — the largest are `POST /api/activate` (encrypted invite) and `POST /api/events` (a batch of
 /// LiveStore mutation events) — while still bounding worst-case buffering.
 const MAX_API_BODY_BYTES: usize = 512 * 1024;
 
@@ -4999,7 +4998,7 @@ mod tests {
         assert!(body.forecast_id.is_none());
     }
 
-    // ── Behavioral: forecast patch against a real SQLite store ─────────────
+    // ── Behavioral: forecast patch against a real Postgres store ─────────────
 
     #[tokio::test(flavor = "current_thread")]
     async fn patch_forecast_reamounts_in_place_preserving_provenance() {
@@ -5661,7 +5660,7 @@ mod tests {
         assert!(!ids.contains(&"same-person-transfer".to_string()));
     }
 
-    // ── Behavioral: MoveForecast against a real SQLite store ───────────────
+    // ── Behavioral: MoveForecast against a real Postgres store ───────────────
 
     fn installment_template(template_id: &str) -> ForecastTemplateRecord {
         ForecastTemplateRecord {

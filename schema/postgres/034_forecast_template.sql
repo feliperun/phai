@@ -1,5 +1,4 @@
 -- Migration 034: forecast_template (ADR-0016).
--- Mirrors schema/sqlite/034_forecast_template.sql.
 --
 -- `forecast_template` carries the *rule* that generates forecast instances
 -- (one row per recurring expectation: an installment chain, a detected

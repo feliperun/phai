@@ -1,5 +1,4 @@
 -- Migration 022: collapse `---` (triple-dash) category slugs to `-`.
--- Mirrors schema/sqlite/022_consolidate_slug_dashes.sql.
 --
 -- Purely a data fix. Rewrite references (transactions / forecast / budgets)
 -- before touching the categories PKs so references never dangle.

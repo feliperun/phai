@@ -1,5 +1,4 @@
 -- Migration 025: surface cashback as expense-reduction in v_cashflow.
--- Mirrors schema/sqlite/025_cashback_as_expense_reduction.sql.
 --
 -- Cashback events arrive from Pluggy as positive amounts on the credit
 -- account. Before this migration they fell into v_cashflow.income,
@@ -11,8 +10,7 @@
 -- `expense_reduction` column that sums cashback events separately;
 -- `expenses` keeps the old gross contract for back-compat, and `income`
 -- excludes the `cashback` category bucket. Postgres keeps native NUMERIC
--- output (matching the other Postgres reporting views) rather than the
--- SQLite TEXT casts.
+-- output (matching the other reporting views).
 
 DROP VIEW IF EXISTS v_cashflow;
 

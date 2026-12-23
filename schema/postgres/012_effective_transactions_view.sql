@@ -1,6 +1,5 @@
 -- Migration 012: effective transactions view and views built on it.
--- Mirrors schema/sqlite/012_effective_transactions_view.sql. Postgres uses
--- to_char for date bucketing and native NUMERIC amounts.
+-- Postgres uses to_char for date bucketing and native NUMERIC amounts.
 
 DROP VIEW IF EXISTS v_daily_pulse;
 DROP VIEW IF EXISTS v_monthly_spend;

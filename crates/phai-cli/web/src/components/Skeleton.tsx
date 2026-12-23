@@ -3,7 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 /**
  * Branded loading skeletons (N7).
  *
- * Cold start seeds the whole window from the bridge (BigQuery → ~10s). Until the
+ * Cold start seeds the whole window from the bridge. Until the
  * first rows land the store is empty; rendering R$ 0,00 everywhere reads as
  * "broken". These placeholders mirror the real layout — hero balance, four stat
  * cards, the cash chart, the transaction sheet — so the wait feels intentional

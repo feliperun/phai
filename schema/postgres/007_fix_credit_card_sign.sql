@@ -1,6 +1,5 @@
 -- Migration 007: fix credit-card debit sign.
--- Mirrors schema/sqlite/007_fix_credit_card_sign.sql. Pluggy returns
--- credit-card purchases with positive amounts; normalize to negative so the
+-- Pluggy returns credit-card purchases with positive amounts; normalize to negative so the
 -- invariant "negative = expense" holds. Amount is native NUMERIC here.
 
 UPDATE transactions

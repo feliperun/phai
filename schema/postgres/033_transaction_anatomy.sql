@@ -1,5 +1,4 @@
 -- Migration 033: transaction anatomy redesign.
--- Mirrors schema/sqlite/033_transaction_anatomy.sql.
 --
 -- Split the old overloaded `description`/`context` pair into:
 --   raw_description   original bank/Pluggy text, queryable and stable
@@ -8,8 +7,7 @@
 --   purpose           optional human intent/context
 --   classifier_trace  technical trace from rules/enrichment
 --
--- Postgres can rename the column and alter nullability in place, so this
--- migration avoids the SQLite table rebuild. The split is guarded by the
+-- Postgres can rename the column and alter nullability in place. The split is guarded by the
 -- existence of `raw_description` so repeat migrate runs do not overwrite
 -- data that the application has written since the first run.
 --

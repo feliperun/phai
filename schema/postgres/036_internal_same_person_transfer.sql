@@ -1,5 +1,4 @@
 -- Migration 036: mark Pluggy same-person transfers as internal movement.
--- Mirrors schema/sqlite/036_internal_same_person_transfer.sql.
 --
 -- These rows represent movement between accounts owned by the same person and
 -- must not inflate cashflow income/expense aggregates. Existing report views

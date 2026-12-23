@@ -148,7 +148,7 @@ async fn postgres_migrations_every_view_answers_select() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn postgres_migrations_split_and_receipt_tables_match_bigquery_columns() {
+async fn postgres_migrations_split_and_receipt_tables_have_the_expected_columns() {
     let cluster = PostgresCluster::start().expect("start throwaway Postgres cluster");
     let store = PostgresStore::new(cluster.url()).expect("create PostgresStore");
     let paths = migration_paths("postgres");

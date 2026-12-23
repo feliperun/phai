@@ -1,6 +1,6 @@
 # Runbook: validating financial consistency (web / reports vs. the bank)
 
-How to confirm that the dashboard, CLI reports, and BigQuery agree with each
+How to confirm that the dashboard, CLI reports, and the database agree with each
 other and with the bank — without committing any private data. This is the
 durable part of the (now-completed) `web-ux-performance-data` plan; the
 architecture it validates lives in [ADR-0025](adr/0025-cashflow-basis-bill-explosion.md)
@@ -30,7 +30,7 @@ surfaces the physical rows so they can be cleaned up deliberately.
 
 ## 2. Cross-surface agreement (synthetic, in CI)
 
-The SQLite-backed tests assert the chain agrees with itself. When adding a
+The Postgres-backed tests assert the chain agrees with itself. When adding a
 report, add a test that its month total equals the corresponding `v_cashflow`
 month — never assert a hand-rolled aggregate.
 
@@ -51,12 +51,12 @@ Method (what to compare, per account, per month):
    the OFX figure against the deduped, cash-basis view for that account/month:
 
    ```sql
-   SELECT ROUND(SUM(IF(amount_cents<0,ABS(amount_cents),0))/100.0,2) AS expenses,
-          ROUND(SUM(IF(amount_cents>0,amount_cents,0))/100.0,2)      AS income
-   FROM `<project>.<dataset>.v_transactions_cashbasis`
+   SELECT ROUND(-SUM(amount_cents) FILTER (WHERE amount_cents < 0) / 100.0, 2) AS expenses,
+          ROUND(SUM(amount_cents) FILTER (WHERE amount_cents > 0) / 100.0, 2)  AS income
+   FROM v_transactions_cashbasis
    WHERE account_id='<acct>' AND cash_month='<YYYY-MM>'
      AND COALESCE(category_id,'') NOT IN (
-       SELECT category_id FROM `<project>.<dataset>.internal_categories`);
+       SELECT category_id FROM internal_categories);
    ```
 3. A **credit card** only reconciles when `billing_closing_day` /
    `billing_due_day` are set (`phai account set-billing-cycle`); otherwise the

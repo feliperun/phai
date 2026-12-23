@@ -7,7 +7,7 @@ The domain models, traits, and conventions that shape phai. Read [ARCHITECTURE.m
 Two ideas drive every model in this repo:
 
 1. **Decimal precision is non-negotiable.** Money is `rust_decimal::Decimal` from the API boundary to the database row. Floats never touch an amount.
-2. **Every mutation is an event.** The dataset is a replayable log: raw events on one side, derived views on the other. You don't fix data by overwriting it — you append a correction and let the views resolve it.
+2. **Reports read views, not tables.** The bank's text stays as it arrived in `raw_description`; categories, labels and cash months are resolved by views on top of it.
 
 The full set of design principles is in [ARCHITECTURE.md §Design Principles](ARCHITECTURE.md#design-principles).
 

@@ -1,5 +1,4 @@
 -- Migration 021: canonicalise payment_status vocabulary.
--- Mirrors schema/sqlite/021_normalize_payment_status.sql.
 --
 -- Canonical values:
 --   posted      — final on a closed bill (or settled on a checking account)

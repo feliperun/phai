@@ -14,8 +14,8 @@ assignees: ''
 
 - OS: [e.g. macOS 15, Ubuntu 24.04]
 - Rust version: [`rustc --version`]
-- CLI version: [`finance --version`]
-- Backend: [local / bigquery]
+- CLI version: [`phai --version`]
+- PostgreSQL version: [e.g. 17.2]
 
 ## Steps to reproduce
 

@@ -5,7 +5,7 @@ Thank you for your interest in contributing!
 ## Prerequisites
 
 - Rust 1.90+ (`rustup update stable`)
-- SQLite 3.x (for local backend tests)
+- PostgreSQL 17 binaries (tests start a throwaway cluster; set `PHAI_TEST_PG_BIN` to their directory)
 
 ## Getting Started
 
@@ -46,7 +46,7 @@ Use Conventional Commits so Release Please can infer the next version and change
 
 ## Testing
 
-End-to-end tests run against the SQLite (local) backend using temporary directories:
+End-to-end tests start a throwaway Postgres cluster in a temporary directory:
 
 ```bash
 cargo test --package phai-cli
@@ -56,5 +56,5 @@ cargo test --package phai-cli
 
 Please include:
 - Your Rust version (`rustc --version`)
-- The backend you are using (local or bigquery)
+- Your PostgreSQL version
 - Steps to reproduce

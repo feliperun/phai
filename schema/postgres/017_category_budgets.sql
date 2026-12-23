@@ -1,6 +1,5 @@
 -- Migration 017: per-category monthly budgets.
--- Mirrors schema/sqlite/017_category_budgets.sql using exact NUMERIC
--- amounts and TIMESTAMPTZ timestamps.
+-- Exact NUMERIC amounts and TIMESTAMPTZ timestamps.
 
 CREATE TABLE IF NOT EXISTS category_budgets (
   budget_id TEXT PRIMARY KEY,
