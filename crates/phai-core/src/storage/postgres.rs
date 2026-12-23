@@ -1,7 +1,7 @@
 use super::{validate_table_name, FinanceStore, TransactionAnatomyPatch};
 use crate::enrichment::types::CnpjInfo;
 use crate::models::{
-    AccountRecord, AccountSnapshotRecord, AuditEvent, BudgetStatusRow, CardClosedTransactionRow,
+    AccountRecord, AccountSnapshotRecord, BudgetStatusRow, CardClosedTransactionRow,
     CardSummaryRow, CashflowRow, CategoryBudgetRecord, CategoryRecord, CheckingBalance,
     DailyPulseItem, DuplicateTransactionGroup, ForecastRecord, ForecastTemplateRecord,
     ForecastVsActualRow, MonthlySpendRow, PlanChangeRecord, PlanScenarioRecord, RuleRecord,
@@ -1567,44 +1567,6 @@ impl FinanceStore for PostgresStore {
 
         tx.commit().await?;
         Ok(())
-    }
-
-    async fn insert_audit_events(&self, rows: &[AuditEvent]) -> Result<usize> {
-        if rows.is_empty() {
-            return Ok(0);
-        }
-        let mut client = self.client().await?;
-        let tx = client.transaction().await?;
-        let stmt = tx
-            .prepare(
-                "
-                INSERT INTO audit_log (
-                  event_id, entity_type, entity_id, action, actor_id,
-                  event_timestamp, idempotency_key, diff_json
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                ON CONFLICT DO NOTHING
-                ",
-            )
-            .await?;
-        for row in rows {
-            tx.execute(
-                &stmt,
-                &[
-                    &row.event_id,
-                    &row.entity_type,
-                    &row.entity_id,
-                    &row.action,
-                    &row.actor_id,
-                    &row.event_timestamp,
-                    &row.idempotency_key,
-                    &row.diff_json,
-                ],
-            )
-            .await?;
-        }
-        drop(stmt);
-        tx.commit().await?;
-        Ok(rows.len())
     }
 
     async fn delete_transaction(&self, transaction_id: &str) -> Result<()> {
@@ -3313,12 +3275,7 @@ impl FinanceStore for PostgresStore {
         rows.iter().map(transaction_record_from_row).collect()
     }
 
-    async fn mark_enrichment_attempted(
-        &self,
-        transaction_id: &str,
-        actor_id: &str,
-        idempotency_key: &str,
-    ) -> Result<()> {
+    async fn mark_enrichment_attempted(&self, transaction_id: &str) -> Result<()> {
         let client = self.client().await?;
         let now = Utc::now();
         let affected = client
@@ -3334,33 +3291,6 @@ impl FinanceStore for PostgresStore {
         if affected == 0 {
             return Err(anyhow!("Transação {transaction_id} não encontrada"));
         }
-        let event_id = uuid::Uuid::now_v7().to_string();
-        let entity_type = "transaction";
-        let action = "enrich_attempted";
-        let diff_json = serde_json::json!({
-            "enrichment_attempted_at": now.to_rfc3339(),
-        });
-        client
-            .execute(
-                "
-                INSERT INTO audit_log (
-                  event_id, entity_type, entity_id, action, actor_id,
-                  event_timestamp, idempotency_key, diff_json
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                ON CONFLICT DO NOTHING
-                ",
-                &[
-                    &event_id,
-                    &entity_type,
-                    &transaction_id,
-                    &action,
-                    &actor_id,
-                    &now,
-                    &idempotency_key,
-                    &diff_json,
-                ],
-            )
-            .await?;
         Ok(())
     }
 

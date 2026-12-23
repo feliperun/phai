@@ -4,7 +4,7 @@ use anyhow::{bail, Result};
 
 type Migration = (&'static str, &'static str);
 
-const POSTGRES_MIGRATIONS: [Migration; 45] = [
+const POSTGRES_MIGRATIONS: [Migration; 46] = [
     (
         "001_initial",
         include_str!("../../../schema/postgres/001_initial.sql"),
@@ -184,6 +184,10 @@ const POSTGRES_MIGRATIONS: [Migration; 45] = [
     (
         "045_receipt_items",
         include_str!("../../../schema/postgres/045_receipt_items.sql"),
+    ),
+    (
+        "046_drop_audit_log",
+        include_str!("../../../schema/postgres/046_drop_audit_log.sql"),
     ),
 ];
 

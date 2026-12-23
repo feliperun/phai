@@ -10,12 +10,12 @@ use phai_core::installments::{group_into_chains, InstallmentChain};
 use phai_core::legacy::load_legacy_bundle;
 use phai_core::migrations::run_migrations;
 use phai_core::models::{
-    decimal_from_str, is_checking_account_type, AccountRecord, AccountSnapshotRecord, AuditEvent,
+    decimal_from_str, is_checking_account_type, AccountRecord, AccountSnapshotRecord,
     BudgetStatusRow, CardClosedTransactionRow, CashflowRow, CategoryBudgetRecord, CategoryRecord,
     ForecastRecord, ForecastVsActualRow, RuleRecord, TransactionRecord,
 };
 use phai_core::pluggy::{sync_pluggy, SyncPluggyParams};
-use phai_core::rules::{apply_rules_with_facts, compile_rules};
+use phai_core::rules::compile_rules;
 use phai_core::splits::{
     build_split_records, parse_split_payload, validate_split_payload, SplitPayload, SplitPreview,
 };
@@ -48,7 +48,6 @@ mod serve;
 mod serve_assets;
 mod serve_cache;
 mod serve_install;
-mod serve_lock;
 mod sync_notify;
 mod update;
 mod update_state;
@@ -58,7 +57,6 @@ use human_format::{
 };
 
 const UPSERT_BATCH_SIZE: usize = 50;
-const AUDIT_BATCH_SIZE: usize = 25;
 const DEFAULT_SYNC_LOOKBACK_DAYS: i64 = 14;
 const DEFAULT_REVIEW_LIMIT: usize = 10;
 
@@ -161,8 +159,8 @@ enum Commands {
     Serve {
         #[arg(
             long,
-            default_value_t = 80,
-            help = "porta do servidor web (80 = http://phai.localhost; portas <1024 exigem sudo)"
+            default_value_t = serve_install::DEFAULT_PORT,
+            help = "porta do servidor web"
         )]
         port: u16,
         #[command(subcommand)]
@@ -182,11 +180,10 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum ServeCommand {
-    /// Install a launchd agent (or, with --system, a root daemon) so the web
-    /// app runs at login/boot and stays up.
+    /// Install a launchd agent so the web app runs at login and stays up.
     Install(serve_install::InstallArgs),
-    /// Stop and remove the launchd agent (or, with --system, the root daemon).
-    Uninstall(serve_install::UninstallArgs),
+    /// Stop and remove the launchd agent.
+    Uninstall,
 }
 
 #[derive(Subcommand)]
@@ -230,7 +227,7 @@ struct InviteCreateArgs {
     /// Postgres connection URL for the member role.
     #[arg(long)]
     database_url: String,
-    /// Audit actor for the target device.
+    /// Actor id stamped on rows written by the target device.
     #[arg(long)]
     actor_id: String,
     /// Friendly label for the target device, shown during activation.
@@ -2911,18 +2908,17 @@ fn dedup_fingerprint(row: &TransactionRecord) -> Result<String> {
 
 /// Filter out rows whose fingerprint collides with an existing transaction
 /// (different `transaction_id`, both `source='pluggy'`). Returns the
-/// filtered list and an audit event for each skipped row.
+/// filtered list.
 ///
 /// The check pulls existing rows for the batch's date range × accounts via
 /// `transactions_in_date_range` and dedupes in-process. We don't go to the
 /// store per row.
 async fn dedup_pluggy_duplicates(
     store: &dyn FinanceStore,
-    actor_id: &str,
     incoming: Vec<TransactionRecord>,
-) -> Result<(Vec<TransactionRecord>, Vec<AuditEvent>)> {
+) -> Result<Vec<TransactionRecord>> {
     if incoming.is_empty() {
-        return Ok((incoming, Vec::new()));
+        return Ok(incoming);
     }
     // Safe: `incoming.is_empty()` was checked above, so the iterator has
     // at least one element. Using a guarded fallback instead of `.unwrap()`
@@ -2950,7 +2946,6 @@ async fn dedup_pluggy_duplicates(
         }
     }
     let mut kept = Vec::with_capacity(incoming.len());
-    let mut audit = Vec::new();
     for row in incoming {
         if row.source != "pluggy" {
             kept.push(row);
@@ -2959,19 +2954,6 @@ async fn dedup_pluggy_duplicates(
         let fp = dedup_fingerprint(&row)?;
         match fingerprint_to_existing.get(&fp) {
             Some(existing_id) if existing_id != &row.transaction_id => {
-                let diff = json!({
-                    "skipped_transaction_id": row.transaction_id,
-                    "matched_existing_id": existing_id,
-                    "fingerprint": fp,
-                });
-                audit.push(AuditEvent::from_entity(
-                    "transaction",
-                    &row.transaction_id,
-                    "dedup_skipped",
-                    actor_id,
-                    &format!("dedup:{}", row.transaction_id),
-                    diff,
-                ));
                 // No insert — leave the existing row alone.
             }
             _ => {
@@ -2980,7 +2962,7 @@ async fn dedup_pluggy_duplicates(
             }
         }
     }
-    Ok((kept, audit))
+    Ok(kept)
 }
 
 async fn upsert_rules_chunked(store: &dyn FinanceStore, rows: &[RuleRecord]) -> Result<usize> {
@@ -3009,14 +2991,6 @@ async fn upsert_forecasts_chunked(
     let mut total = 0;
     for chunk in rows.chunks(UPSERT_BATCH_SIZE) {
         total += store.upsert_forecasts(chunk).await?;
-    }
-    Ok(total)
-}
-
-async fn insert_audit_chunked(store: &dyn FinanceStore, rows: &[AuditEvent]) -> Result<usize> {
-    let mut total = 0;
-    for chunk in rows.chunks(AUDIT_BATCH_SIZE) {
-        total += store.insert_audit_events(chunk).await?;
     }
     Ok(total)
 }
@@ -3261,7 +3235,7 @@ async fn run_command(command: Option<Commands>) -> Result<()> {
         Some(Commands::Serve { port, command }) => match command {
             None => serve::run(port).await,
             Some(ServeCommand::Install(args)) => serve_install::install(args),
-            Some(ServeCommand::Uninstall(args)) => serve_install::uninstall(args),
+            Some(ServeCommand::Uninstall) => serve_install::uninstall(),
         },
         Some(Commands::Notify { command }) => match command {
             NotifyCommand::Whatsapp(args) => notify_whatsapp(args).await,
@@ -3444,69 +3418,16 @@ async fn admin_import_legacy(args: ImportLegacyArgs) -> Result<()> {
     run_migrations(store.as_ref(), &config).await?;
 
     let bundle = load_legacy_bundle(&args.finance_root, &config.actor_id)?;
-    let mut audit = Vec::new();
 
     upsert_accounts_chunked(store.as_ref(), &bundle.accounts).await?;
-    for row in &bundle.accounts {
-        audit.push(AuditEvent::from_entity(
-            "account",
-            &row.account_id,
-            "import_legacy",
-            &config.actor_id,
-            &row.idempotency_key,
-            serde_json::to_value(row)?,
-        ));
-    }
 
     upsert_categories_chunked(store.as_ref(), &bundle.categories).await?;
-    for row in &bundle.categories {
-        audit.push(AuditEvent::from_entity(
-            "category",
-            &row.category_id,
-            "import_legacy",
-            &config.actor_id,
-            &format!("category:{}", row.category_id),
-            serde_json::to_value(row)?,
-        ));
-    }
 
     upsert_rules_chunked(store.as_ref(), &bundle.rules).await?;
-    for row in &bundle.rules {
-        audit.push(AuditEvent::from_entity(
-            "rule",
-            &row.rule_id,
-            "import_legacy",
-            &config.actor_id,
-            &row.idempotency_key,
-            serde_json::to_value(row)?,
-        ));
-    }
 
     upsert_forecasts_chunked(store.as_ref(), &bundle.forecasts).await?;
-    for row in &bundle.forecasts {
-        audit.push(AuditEvent::from_entity(
-            "forecast",
-            &row.forecast_id,
-            "import_legacy",
-            &config.actor_id,
-            &row.idempotency_key,
-            serde_json::to_value(row)?,
-        ));
-    }
 
     upsert_transactions_chunked(store.as_ref(), &bundle.transactions).await?;
-    for row in &bundle.transactions {
-        audit.push(AuditEvent::from_entity(
-            "transaction",
-            &row.transaction_id,
-            "import_legacy",
-            &config.actor_id,
-            &row.idempotency_key,
-            serde_json::to_value(row)?,
-        ));
-    }
-
-    insert_audit_chunked(store.as_ref(), &audit).await?;
 
     println!("Import legado concluído:");
     println!("- accounts: {}", bundle.accounts.len());
@@ -3537,31 +3458,15 @@ async fn admin_reclassify(args: ReclassifyArgs) -> Result<()> {
 
     let mut changed = 0u64;
     let mut unchanged = 0u64;
-    let mut audit = Vec::new();
 
     for item in &items {
-        let rule_application = apply_rules_with_facts(
-            &item.raw_description,
-            Some(item.amount),
-            Some(item.transaction_id.as_str()),
-            item.category_id.clone(),
-            item.category_id.is_some(),
-            &compiled_rules,
-        );
+        let Some(rule_application) = relabel_cmd::reclassification(item, &compiled_rules) else {
+            unchanged += 1;
+            continue;
+        };
         let new_category_id = rule_application.category_id;
         let new_source = rule_application.category_source;
         let new_context = rule_application.context;
-
-        if new_source != "rule" {
-            unchanged += 1;
-            continue;
-        }
-
-        let cat_changed = new_category_id != item.category_id;
-        if !cat_changed && new_context.is_none() {
-            unchanged += 1;
-            continue;
-        }
 
         if args.dry_run {
             println!(
@@ -3583,25 +3488,8 @@ async fn admin_reclassify(args: ReclassifyArgs) -> Result<()> {
                     &idem_key,
                 )
                 .await?;
-            audit.push(AuditEvent::from_entity(
-                "transaction",
-                &item.transaction_id,
-                "reclassify",
-                &config.actor_id,
-                &idem_key,
-                serde_json::json!({
-                    "old_category_id": item.category_id,
-                    "new_category_id": new_category_id,
-                    "source": new_source,
-                    "new_context": new_context,
-                }),
-            ));
         }
         changed += 1;
-    }
-
-    if !audit.is_empty() {
-        insert_audit_chunked(store.as_ref(), &audit).await?;
     }
 
     let mode = if args.dry_run { " (dry-run)" } else { "" };
@@ -3705,9 +3593,14 @@ async fn sync_pluggy_command(args: SyncPluggyArgs) -> Result<()> {
         build_category_records_from_transactions(&config.actor_id, &transactions),
         &known,
     );
-    let mut audit = Vec::new();
 
     upsert_accounts_chunked(store.as_ref(), &accounts).await?;
+    for rebind in &rebinds {
+        eprintln!(
+            "aviso: conta {} religada no Pluggy ({} -> {})",
+            rebind.internal_account_id, rebind.from_pluggy_account_id, rebind.to_pluggy_account_id
+        );
+    }
 
     // Insert one snapshot per account for today's date — idempotent on repeated syncs.
     let today = Utc::now().date_naive();
@@ -3748,49 +3641,8 @@ async fn sync_pluggy_command(args: SyncPluggyArgs) -> Result<()> {
     insert_snapshots_chunked(store.as_ref(), &snapshots).await?;
 
     upsert_categories_chunked(store.as_ref(), &categories).await?;
-    let (transactions, mut dedup_audit) =
-        dedup_pluggy_duplicates(store.as_ref(), &config.actor_id, transactions).await?;
-    audit.append(&mut dedup_audit);
+    let transactions = dedup_pluggy_duplicates(store.as_ref(), transactions).await?;
     upsert_transactions_chunked(store.as_ref(), &transactions).await?;
-
-    for rebind in &rebinds {
-        audit.push(AuditEvent::from_entity(
-            "account",
-            &rebind.internal_account_id,
-            "rebind",
-            &config.actor_id,
-            &format!(
-                "rebind:{}:{}",
-                rebind.binding_id, rebind.to_pluggy_account_id
-            ),
-            json!({
-                "from": rebind.from_pluggy_account_id,
-                "to": rebind.to_pluggy_account_id,
-                "pluggy_item_id": rebind.pluggy_item_id,
-            }),
-        ));
-    }
-    for row in &accounts {
-        audit.push(AuditEvent::from_entity(
-            "account",
-            &row.account_id,
-            "sync_pluggy",
-            &config.actor_id,
-            &row.idempotency_key,
-            serde_json::to_value(row)?,
-        ));
-    }
-    for row in &transactions {
-        audit.push(AuditEvent::from_entity(
-            "transaction",
-            &row.transaction_id,
-            "sync_pluggy",
-            &config.actor_id,
-            &row.idempotency_key,
-            serde_json::to_value(row)?,
-        ));
-    }
-    insert_audit_chunked(store.as_ref(), &audit).await?;
 
     let account_labels = accounts
         .iter()
@@ -7345,16 +7197,6 @@ async fn tx_upsert_manual(args: ManualTransactionArgs) -> Result<()> {
     };
     ensure_transaction_idempotency(&mut tx);
     store.upsert_transactions(&[tx.clone()]).await?;
-    store
-        .insert_audit_events(&[AuditEvent::from_entity(
-            "transaction",
-            &tx.transaction_id,
-            "upsert_manual",
-            &config.actor_id,
-            &tx.idempotency_key,
-            serde_json::to_value(&tx)?,
-        )])
-        .await?;
     println!("Transação manual salva: {}", tx.transaction_id);
     Ok(())
 }
@@ -7449,20 +7291,6 @@ async fn tx_replicate_anatomy(args: ReplicateAnatomyArgs) -> Result<()> {
                                 format!("annotate_transaction falhou: {}", tx.transaction_id)
                             })?;
                     }
-                    let audit = AuditEvent::from_entity(
-                        "transaction",
-                        &tx.transaction_id,
-                        "anatomy_replicated",
-                        &config.actor_id,
-                        &idempotency_key,
-                        serde_json::json!({
-                            "donor_id": rep.donor_id,
-                            "description_replicated": rep.description.is_some(),
-                            "purpose_replicated": rep.purpose.is_some(),
-                            "category_id": rep.category_id,
-                        }),
-                    );
-                    store.insert_audit_events(&[audit]).await?;
                 }
             }
             ReplicationOutcome::NoDonor | ReplicationOutcome::NoMerchant => no_donor += 1,
@@ -7493,18 +7321,6 @@ async fn tx_categorize(args: CategorizeTransactionArgs) -> Result<()> {
             &idempotency_key,
         )
         .await?;
-    let audit = AuditEvent::from_entity(
-        "transaction",
-        &args.transaction_id,
-        "categorize",
-        &config.actor_id,
-        &idempotency_key,
-        json!({
-            "category_id": category_key,
-            "context": args.context,
-        }),
-    );
-    store.insert_audit_events(&[audit]).await?;
     println!("Categoria atualizada para {}", args.transaction_id);
     Ok(())
 }
@@ -7655,22 +7471,6 @@ async fn merge_transactions(
             .await?;
     }
     store.delete_transaction(&duplicate.transaction_id).await?;
-    store
-        .insert_audit_events(&[AuditEvent::from_entity(
-            "transaction",
-            &canonical.transaction_id,
-            "merge_duplicate",
-            &config.actor_id,
-            &idempotency_key,
-            json!({
-                "from": duplicate,
-                "into_before": canonical,
-                "copied": &plan.copied,
-                "amount_diff": amount_diff,
-                "date_diff_days": date_diff_days,
-            }),
-        )])
-        .await?;
 
     Ok(plan)
 }
@@ -7811,20 +7611,6 @@ async fn tx_set_anatomy(args: SetAnatomyArgs) -> Result<()> {
             &idempotency_key,
         )
         .await?;
-    let audit = AuditEvent::from_entity(
-        "transaction",
-        &args.transaction_id,
-        "set_anatomy",
-        &config.actor_id,
-        &idempotency_key,
-        json!({
-            "description": args.description,
-            "merchant_name": args.merchant_name,
-            "purpose": args.purpose,
-            "classifier_trace": args.classifier_trace,
-        }),
-    );
-    store.insert_audit_events(&[audit]).await?;
     println!("Anatomia atualizada para {}", args.transaction_id);
     Ok(())
 }
@@ -7845,15 +7631,6 @@ async fn tx_set_context(args: SetContextArgs) -> Result<()> {
             &idempotency_key,
         )
         .await?;
-    let audit = AuditEvent::from_entity(
-        "transaction",
-        &args.transaction_id,
-        "set_context",
-        &config.actor_id,
-        &idempotency_key,
-        json!({ "context": args.context }),
-    );
-    store.insert_audit_events(&[audit]).await?;
     println!("Contexto atualizado para {}", args.transaction_id);
     Ok(())
 }
@@ -8227,7 +8004,7 @@ pub(crate) async fn apply_human_review(
     let updated_merchant_name = patch.merchant_name.is_some();
     let updated_purpose = patch.purpose.is_some();
     let updated_category = patch.category_id.is_some();
-    let existing = store
+    store
         .transaction_by_id(transaction_id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("Transação {transaction_id} não encontrada"))?;
@@ -8270,30 +8047,6 @@ pub(crate) async fn apply_human_review(
             .set_commitment_tier(transaction_id, tier, &config.actor_id, &idempotency_key)
             .await?;
     }
-
-    let audit = AuditEvent::from_entity(
-        "transaction",
-        transaction_id,
-        "review_human",
-        &config.actor_id,
-        &idempotency_key,
-        json!({
-            "old": {
-                "description": existing.description,
-                "merchant_name": existing.merchant_name,
-                "purpose": existing.purpose,
-                "category_id": existing.category_id,
-            },
-            "new": {
-                "description": patch.description.clone(),
-                "merchant_name": patch.merchant_name.clone(),
-                "purpose": patch.purpose.clone(),
-                "category_id": patch.category_id.clone(),
-                "commitment_tier": patch.commitment_tier.clone(),
-            },
-        }),
-    );
-    store.insert_audit_events(&[audit]).await?;
 
     Ok(ReviewHumanApplyResult {
         transaction_id: transaction_id.to_string(),
@@ -8566,7 +8319,6 @@ async fn tx_set_context_by_desc(args: SetContextByDescArgs) -> Result<()> {
     }
 
     // Real run: apply context to each matching transaction
-    let mut audit = Vec::new();
     for row in &rows {
         let idempotency_key = format!(
             "context-by-desc:{}:{}:{}",
@@ -8585,20 +8337,7 @@ async fn tx_set_context_by_desc(args: SetContextByDescArgs) -> Result<()> {
                 &idempotency_key,
             )
             .await?;
-        audit.push(AuditEvent::from_entity(
-            "transaction",
-            &row.transaction_id,
-            "set_context_by_desc",
-            &config.actor_id,
-            &idempotency_key,
-            json!({
-                "query": args.query,
-                "context": args.context,
-                "old_context": row.context,
-            }),
-        ));
     }
-    insert_audit_chunked(store.as_ref(), &audit).await?;
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&results)?);
@@ -8668,21 +8407,6 @@ async fn tx_split_apply(args: TxSplitApplyArgs) -> Result<()> {
     )?;
     store
         .apply_transaction_split(&split, &lines, &items)
-        .await?;
-    store
-        .insert_audit_events(&[AuditEvent::from_entity(
-            "transaction_split",
-            &split.split_id,
-            "apply",
-            &config.actor_id,
-            &split.idempotency_key,
-            json!({
-                "parent_transaction_id": args.transaction_id,
-                "payload_hash": split.payload_hash,
-                "line_count": lines.len(),
-                "receipt_item_count": items.len(),
-            }),
-        )])
         .await?;
     println!(
         "Split aplicado: {} ({} linhas, {} itens)",
@@ -8758,7 +8482,7 @@ async fn tx_split_clear(args: TxSplitClearArgs) -> Result<()> {
     let (_, config) = load_config().await?;
     let store = open_store(&config).await?;
     run_migrations(store.as_ref(), &config).await?;
-    let parent = store
+    store
         .transaction_by_id(&args.transaction_id)
         .await?
         .with_context(|| format!("Transação {} não encontrada", args.transaction_id))?;
@@ -8770,19 +8494,6 @@ async fn tx_split_clear(args: TxSplitClearArgs) -> Result<()> {
             &idempotency_key,
             args.reason.as_deref(),
         )
-        .await?;
-    store
-        .insert_audit_events(&[AuditEvent::from_entity(
-            "transaction_split",
-            &args.transaction_id,
-            "clear",
-            &config.actor_id,
-            &idempotency_key,
-            json!({
-                "parent_transaction_id": parent.transaction_id,
-                "reason": args.reason,
-            }),
-        )])
         .await?;
     println!("Split limpo para {}", args.transaction_id);
     Ok(())
@@ -8824,16 +8535,6 @@ async fn forecast_upsert(args: ForecastUpsertArgs) -> Result<()> {
     };
     ensure_forecast_idempotency(&mut row)?;
     store.upsert_forecasts(&[row.clone()]).await?;
-    store
-        .insert_audit_events(&[AuditEvent::from_entity(
-            "forecast",
-            &row.forecast_id,
-            "upsert",
-            &config.actor_id,
-            &row.idempotency_key,
-            serde_json::to_value(&row)?,
-        )])
-        .await?;
     println!("Forecast salvo: {}", row.forecast_id);
     Ok(())
 }
@@ -8854,16 +8555,6 @@ async fn rule_upsert(args: RuleUpsertArgs) -> Result<()> {
     };
     ensure_rule_idempotency(&mut row);
     store.upsert_rules(&[row.clone()]).await?;
-    store
-        .insert_audit_events(&[AuditEvent::from_entity(
-            "rule",
-            &row.rule_id,
-            "upsert",
-            &config.actor_id,
-            &row.idempotency_key,
-            serde_json::to_value(&row)?,
-        )])
-        .await?;
     println!("Rule salva: {}", row.rule_id);
     Ok(())
 }
@@ -8957,16 +8648,6 @@ async fn account_upsert(args: AccountUpsertArgs) -> Result<()> {
     };
     ensure_account_idempotency(&mut row);
     store.upsert_accounts(&[row.clone()]).await?;
-    store
-        .insert_audit_events(&[AuditEvent::from_entity(
-            "account",
-            &row.account_id,
-            "upsert",
-            &config.actor_id,
-            &row.idempotency_key,
-            serde_json::to_value(&row)?,
-        )])
-        .await?;
     println!("Conta salva: {}", row.account_id);
     Ok(())
 }
@@ -8999,16 +8680,6 @@ async fn account_set_billing_cycle(args: AccountBillingCycleArgs) -> Result<()> 
     let row = row.clone();
 
     store.upsert_accounts(std::slice::from_ref(&row)).await?;
-    store
-        .insert_audit_events(&[AuditEvent::from_entity(
-            "account",
-            &row.account_id,
-            "set_billing_cycle",
-            &config.actor_id,
-            &row.idempotency_key,
-            serde_json::to_value(&row)?,
-        )])
-        .await?;
     println!(
         "Ciclo de fatura salvo: {} (fecha dia {}, vence dia {})",
         row.account_id, args.closing_day, args.due_day
@@ -9047,16 +8718,6 @@ async fn budget_upsert(args: BudgetUpsertArgs) -> Result<()> {
         updated_at: now,
     };
     store.upsert_category_budget(&record).await?;
-    store
-        .insert_audit_events(&[AuditEvent::from_entity(
-            "category_budget",
-            &budget_id,
-            "upsert",
-            &config.actor_id,
-            &idempotency_key,
-            serde_json::to_value(&record)?,
-        )])
-        .await?;
     println!(
         "Budget salvo: {} (category: {}, month: {})",
         budget_id,
@@ -10378,7 +10039,6 @@ mod tests {
         assert_eq!(merged.purpose.as_deref(), Some("Reparo Apple Watch"));
         assert_eq!(merged.category_id.as_deref(), Some("eletronicos:reparo"));
         assert_eq!(merged.category_source, "manual");
-        assert_eq!(store.count_rows("audit_log").await.unwrap(), 1);
     }
 
     #[tokio::test]

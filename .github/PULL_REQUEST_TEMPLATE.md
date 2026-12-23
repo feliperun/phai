@@ -20,7 +20,6 @@
 - [ ] Mudou flag/subcomando/relatório da CLI → `README.md` atualizado
 - [ ] Decisão estrutural → ADR em `docs/adr/` (+ índice) na mesma mudança
 - [ ] Migration → em `schema/postgres/`, idempotente, registrada em `migrations.rs`, sem `CREATE ROLE`/`GRANT` (papéis ficam em `ops/postgres/`)
-- [ ] Mudou caminho de escrita → emite `AuditEvent`
 - [ ] Mudança visível na web → screenshot/GIF anexado
 
 ## Checklist

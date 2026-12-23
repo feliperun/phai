@@ -10,8 +10,7 @@ use chrono::{Datelike, NaiveDate, Utc};
 use clap::Args;
 use phai_core::migrations::run_migrations;
 use phai_core::storage::{open_store, FinanceStore, TransactionAnatomyPatch};
-use phai_core::{installment_anatomy_fills, AuditEvent, InstallmentAnatomyFill};
-use serde_json::json;
+use phai_core::{installment_anatomy_fills, InstallmentAnatomyFill};
 use uuid::Uuid;
 
 use crate::{enrich_description_from_metadata, load_config, shift_month};
@@ -30,7 +29,7 @@ pub(crate) struct PropagateInstallmentsArgs {
 }
 
 /// Compute the fills for the lookback window and, unless `dry_run`, write
-/// them with one audit event per transaction.
+/// them.
 pub(crate) async fn propagate_installment_anatomy(
     store: &dyn FinanceStore,
     actor_id: &str,
@@ -99,21 +98,6 @@ async fn write_fill(
             .await
             .with_context(|| format!("annotate_transaction falhou: {}", fill.transaction_id))?;
     }
-    let audit = AuditEvent::from_entity(
-        "transaction",
-        &fill.transaction_id,
-        "installment_anatomy_propagated",
-        actor_id,
-        &idempotency_key,
-        json!({
-            "donor_id": fill.donor_transaction_id,
-            "description": fill.description,
-            "merchant_name": fill.merchant_name,
-            "purpose": fill.purpose,
-            "category_id": fill.category_id,
-        }),
-    );
-    store.insert_audit_events(&[audit]).await?;
     Ok(())
 }
 

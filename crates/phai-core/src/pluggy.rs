@@ -993,7 +993,7 @@ pub async fn sync_pluggy(
             .or_else(|| registry.get(&format!("pluggy:{}", binding.pluggy_account_id)))
             .cloned();
         // Ensure config and CSV agree on pluggyItemId before any HTTP call.
-        let item_id_for_audit =
+        let rebound_item_id =
             resolve_binding_item_id(&binding, registry_entry.as_ref())?.map(str::to_string);
         let payload = resolve_account_payload(
             &client,
@@ -1009,7 +1009,7 @@ pub async fn sync_pluggy(
                 internal_account_id: binding.id.clone(),
                 from_pluggy_account_id: binding.pluggy_account_id.clone(),
                 to_pluggy_account_id: payload.id.clone(),
-                pluggy_item_id: item_id_for_audit,
+                pluggy_item_id: rebound_item_id,
             });
         }
         resolved.push((binding, registry_entry, payload));

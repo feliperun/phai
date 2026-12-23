@@ -11,8 +11,8 @@ use chrono::{Datelike, NaiveDate, Utc};
 use phai_core::migrations::run_migrations;
 use phai_core::storage::{open_store, FinanceStore};
 use phai_core::{
-    group_into_chains, AccountRecord, AppConfig, AuditEvent, ForecastRecord,
-    ForecastTemplateRecord, InstallmentChain, TransactionRecord,
+    group_into_chains, AccountRecord, AppConfig, ForecastRecord, ForecastTemplateRecord,
+    InstallmentChain, TransactionRecord,
 };
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -110,7 +110,7 @@ pub async fn refresh_installments(
     // cron wired to it) previously skipped this — only `refresh_all` collapsed —
     // so forked installment forecasts accumulated and inflated future months
     // (ADR-0022). Idempotent: a no-op once the store is clean.
-    report.templates_deduped = collapse_duplicate_templates(store, &config.actor_id).await?;
+    report.templates_deduped = collapse_duplicate_templates(store).await?;
 
     // Map every known identity to its canonical template_id so re-derivation
     // reuses the existing row instead of forking a duplicate (ADR-0022).
@@ -134,57 +134,16 @@ pub async fn refresh_installments(
 
     if !templates.is_empty() {
         report.templates_upserted = store.upsert_forecast_templates(&templates).await?;
-        let events = templates
-            .iter()
-            .map(|t| audit_event_for_template(t, "upsert", &config.actor_id))
-            .collect::<Result<Vec<_>>>()?;
-        store.insert_audit_events(&events).await?;
         // A renamed plan keeps its old-name template behind: no chain derives
         // it anymore, so neither the natural-key collapse above nor this
         // upsert touches it — retire it or its parcelas project twice.
-        report.templates_retired =
-            retire_shadowed_templates(store, &templates, &config.actor_id).await?;
+        report.templates_retired = retire_shadowed_templates(store, &templates).await?;
     }
     if !forecasts.is_empty() {
         report.forecasts_upserted = store.upsert_forecasts(&forecasts).await?;
-        let events = forecasts
-            .iter()
-            .map(|f| audit_event_for_forecast(f, "upsert", &config.actor_id))
-            .collect::<Result<Vec<_>>>()?;
-        store.insert_audit_events(&events).await?;
     }
 
     Ok(report)
-}
-
-fn audit_event_for_template(
-    row: &ForecastTemplateRecord,
-    action: &str,
-    actor_id: &str,
-) -> Result<AuditEvent> {
-    Ok(AuditEvent::from_entity(
-        "forecast_template",
-        &row.template_id,
-        action,
-        actor_id,
-        &row.idempotency_key,
-        serde_json::to_value(row)?,
-    ))
-}
-
-fn audit_event_for_forecast(
-    row: &ForecastRecord,
-    action: &str,
-    actor_id: &str,
-) -> Result<AuditEvent> {
-    Ok(AuditEvent::from_entity(
-        "forecast",
-        &row.forecast_id,
-        action,
-        actor_id,
-        &row.idempotency_key,
-        serde_json::to_value(row)?,
-    ))
 }
 
 /// Build the `forecast_template` row plus one forecast per remaining parcela
@@ -427,7 +386,7 @@ fn is_realized_status(status: &str) -> bool {
 /// `descartado` and deactivate their non-realised forecasts to `inativo` so
 /// they stop being projected and re-materialised. Idempotent — a second run
 /// finds nothing to do. Returns the number of templates demoted.
-async fn collapse_duplicate_templates(store: &dyn FinanceStore, actor_id: &str) -> Result<usize> {
+async fn collapse_duplicate_templates(store: &dyn FinanceStore) -> Result<usize> {
     let existing = store.list_forecast_templates(None, None).await?;
     let plan = plan_template_dedup(&existing);
     if plan.demote_ids.is_empty() {
@@ -452,25 +411,18 @@ async fn collapse_duplicate_templates(store: &dyn FinanceStore, actor_id: &str) 
         demoted_templates.push(row);
     }
     store.upsert_forecast_templates(&demoted_templates).await?;
-    let template_events = demoted_templates
-        .iter()
-        .map(|t| audit_event_for_template(t, "dedup-demote", actor_id))
-        .collect::<Result<Vec<_>>>()?;
-    store.insert_audit_events(&template_events).await?;
 
     // Deactivate the demoted templates' non-realised forecasts.
-    deactivate_template_forecasts(store, &plan.demote_ids, "dedup-deactivate", actor_id).await?;
+    deactivate_template_forecasts(store, &plan.demote_ids).await?;
 
     Ok(demoted_templates.len())
 }
 
 /// Set every non-realised, non-inactive forecast belonging to `template_ids`
-/// to `inativo`, with one audit event per row. Returns how many were touched.
+/// to `inativo`. Returns how many were touched.
 async fn deactivate_template_forecasts(
     store: &dyn FinanceStore,
     template_ids: &std::collections::HashSet<String>,
-    audit_action: &str,
-    actor_id: &str,
 ) -> Result<usize> {
     let now = Utc::now();
     let forecasts = store.list_forecasts(None, None, None).await?;
@@ -489,11 +441,6 @@ async fn deactivate_template_forecasts(
     }
     if !deactivated.is_empty() {
         store.upsert_forecasts(&deactivated).await?;
-        let forecast_events = deactivated
-            .iter()
-            .map(|f| audit_event_for_forecast(f, audit_action, actor_id))
-            .collect::<Result<Vec<_>>>()?;
-        store.insert_audit_events(&forecast_events).await?;
     }
     Ok(deactivated.len())
 }
@@ -507,7 +454,6 @@ async fn deactivate_template_forecasts(
 async fn retire_shadowed_templates(
     store: &dyn FinanceStore,
     derived: &[ForecastTemplateRecord],
-    actor_id: &str,
 ) -> Result<usize> {
     use std::collections::HashSet;
     let derived_ids: HashSet<&str> = derived.iter().map(|t| t.template_id.as_str()).collect();
@@ -550,15 +496,10 @@ async fn retire_shadowed_templates(
         return Ok(0);
     }
     store.upsert_forecast_templates(&retired).await?;
-    let events = retired
-        .iter()
-        .map(|t| audit_event_for_template(t, "shadow-retire", actor_id))
-        .collect::<Result<Vec<_>>>()?;
-    store.insert_audit_events(&events).await?;
 
     let ids: std::collections::HashSet<String> =
         retired.iter().map(|t| t.template_id.clone()).collect();
-    deactivate_template_forecasts(store, &ids, "shadow-deactivate", actor_id).await?;
+    deactivate_template_forecasts(store, &ids).await?;
     Ok(retired.len())
 }
 
@@ -1088,11 +1029,6 @@ pub(crate) async fn run_suggest(args: ForecastSuggestArgs) -> Result<()> {
 
     if !new_proposals.is_empty() {
         store.upsert_forecast_templates(&new_proposals).await?;
-        let events = new_proposals
-            .iter()
-            .map(|t| audit_event_for_template(t, "upsert", &config.actor_id))
-            .collect::<Result<Vec<_>>>()?;
-        store.insert_audit_events(&events).await?;
     }
 
     // Re-read the full proposto list so we can print it.
@@ -1224,13 +1160,6 @@ pub(crate) async fn run_accept(args: ForecastAcceptArgs) -> Result<()> {
     store
         .upsert_forecast_templates(std::slice::from_ref(&updated))
         .await?;
-    store
-        .insert_audit_events(&[audit_event_for_template(
-            &updated,
-            "accept",
-            &config.actor_id,
-        )?])
-        .await?;
 
     // Materialise next N months of instances right away.
     let materialised = materialise_template_forecasts(
@@ -1267,13 +1196,6 @@ pub(crate) async fn run_dismiss(args: ForecastDismissArgs) -> Result<()> {
     updated.updated_at = Utc::now();
     store
         .upsert_forecast_templates(std::slice::from_ref(&updated))
-        .await?;
-    store
-        .insert_audit_events(&[audit_event_for_template(
-            &updated,
-            "dismiss",
-            &config.actor_id,
-        )?])
         .await?;
     println!("🗑  Descartado: {}", updated.description);
     Ok(())
@@ -1330,11 +1252,6 @@ pub(crate) async fn materialise_template_forecasts(
         return Ok(0);
     }
     let upserted = store.upsert_forecasts(&instances).await?;
-    let events = instances
-        .iter()
-        .map(|f| audit_event_for_forecast(f, "upsert", actor_id))
-        .collect::<Result<Vec<_>>>()?;
-    store.insert_audit_events(&events).await?;
     Ok(upserted)
 }
 
@@ -1535,7 +1452,7 @@ pub(crate) async fn run_reconcile(args: ForecastReconcileArgs) -> Result<()> {
     let store = open_store(&config).await?;
     run_migrations(store.as_ref(), &config).await?;
 
-    let report = reconcile_forecasts(store.as_ref(), &config, args.lookback_days).await?;
+    let report = reconcile_forecasts(store.as_ref(), args.lookback_days).await?;
 
     if args.raw {
         let payload = json!({
@@ -1559,11 +1476,9 @@ pub(crate) async fn run_reconcile(args: ForecastReconcileArgs) -> Result<()> {
 /// window, find a candidate transaction on the same account within
 /// ±[`RECONCILE_DATE_TOLERANCE_DAYS`] whose amount is within ±5% of the
 /// forecast amount (and same sign). On a unique match, flip the forecast
-/// to `realizado` and record the FK + timestamp. Emits a `reconcile` audit
-/// event per realized forecast.
+/// to `realizado` and record the FK + timestamp.
 pub async fn reconcile_forecasts(
     store: &dyn FinanceStore,
-    config: &AppConfig,
     lookback_days: i64,
 ) -> Result<ReconcileReport> {
     let today = Utc::now().date_naive();
@@ -1636,11 +1551,6 @@ pub async fn reconcile_forecasts(
 
     if !to_update.is_empty() {
         store.upsert_forecasts(&to_update).await?;
-        let events = to_update
-            .iter()
-            .map(|f| audit_event_for_forecast(f, "reconcile", &config.actor_id))
-            .collect::<Result<Vec<_>>>()?;
-        store.insert_audit_events(&events).await?;
     }
 
     Ok(report)
@@ -1781,10 +1691,10 @@ pub async fn refresh_all(
     // Self-heal first: collapse any duplicate templates (same identity, drifted
     // id) so the materialisation pass below can't re-emit their duplicate
     // forecasts. Idempotent — a no-op once the store is clean (ADR-0022).
-    let templates_deduped = collapse_duplicate_templates(store, &config.actor_id).await?;
+    let templates_deduped = collapse_duplicate_templates(store).await?;
 
     let installments = refresh_installments(store, config, lookback_months).await?;
-    let reconcile = reconcile_forecasts(store, config, RECONCILE_DEFAULT_LOOKBACK_DAYS).await?;
+    let reconcile = reconcile_forecasts(store, RECONCILE_DEFAULT_LOOKBACK_DAYS).await?;
 
     // For every accepted template (subscription / fixed / envelope) ensure
     // the next N months of instances exist. Idempotent on forecast_id.
@@ -1795,7 +1705,7 @@ pub async fn refresh_all(
     for tpl in &active {
         // Installment templates already materialise their own remaining
         // parcelas in `refresh_installments` — skip them here to avoid
-        // double-emitting audit events for the same forecast rows.
+        // double-writing the same forecast rows.
         if tpl.kind == "installment" {
             continue;
         }
@@ -1902,11 +1812,6 @@ async fn run_suggest_silent(
 
     if !new_proposals.is_empty() {
         store.upsert_forecast_templates(&new_proposals).await?;
-        let events = new_proposals
-            .iter()
-            .map(|t| audit_event_for_template(t, "upsert", &config.actor_id))
-            .collect::<Result<Vec<_>>>()?;
-        store.insert_audit_events(&events).await?;
     }
     Ok(new_proposals.len())
 }
@@ -1987,11 +1892,6 @@ pub async fn refresh_open_card_bills(
             .upsert_forecasts(&forecasts)
             .await
             .context("falha ao gravar forecasts de fatura aberta")?;
-        let events = forecasts
-            .iter()
-            .map(|f| audit_event_for_forecast(f, "upsert", actor_id))
-            .collect::<Result<Vec<_>>>()?;
-        store.insert_audit_events(&events).await?;
     }
     Ok(count)
 }
@@ -2320,7 +2220,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn reconcile_forecasts_preserves_predicted_amount_and_updates_actual() {
-        let (_dir, config, store) = temp_store().await;
+        let (_dir, _, store) = temp_store().await;
         let today = Utc::now().date_naive();
         let tx = installment_tx("tx-real", today, "Academia", "-95.00");
         let forecast = ForecastRecord {
@@ -2344,9 +2244,7 @@ mod tests {
         store.upsert_transactions(&[tx]).await.unwrap();
         store.upsert_forecasts(&[forecast]).await.unwrap();
 
-        let report = reconcile_forecasts(store.as_ref(), &config, 7)
-            .await
-            .unwrap();
+        let report = reconcile_forecasts(store.as_ref(), 7).await.unwrap();
         assert_eq!(report.matched, 1);
 
         let stored = store.get_forecast("f-manual").await.unwrap().unwrap();

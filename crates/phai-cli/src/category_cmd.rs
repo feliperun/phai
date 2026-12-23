@@ -12,9 +12,8 @@ use chrono::Utc;
 use clap::{Args, Subcommand};
 use phai_core::migrations::run_migrations;
 use phai_core::storage::{open_store, FinanceStore};
-use phai_core::{AuditEvent, CategoryRecord};
+use phai_core::CategoryRecord;
 use serde_json::json;
-use uuid::Uuid;
 
 use crate::load_config;
 
@@ -137,20 +136,6 @@ async fn upsert(
 ) -> Result<usize> {
     let records = curated_records(actor_id, rows)?;
     store.upsert_categories(&records).await?;
-    let events: Vec<AuditEvent> = records
-        .iter()
-        .map(|r| {
-            AuditEvent::from_entity(
-                "category",
-                &r.category_id,
-                "category.upsert",
-                actor_id,
-                &format!("category-upsert:{}:{}", r.category_id, Uuid::now_v7()),
-                serde_json::to_value(r).unwrap_or_default(),
-            )
-        })
-        .collect();
-    store.insert_audit_events(&events).await?;
     Ok(records.len())
 }
 

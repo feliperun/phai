@@ -2,8 +2,7 @@
 //!
 //! The forecasts of the sheet's window are loaded once into a [`WorkingSet`],
 //! edited in memory (so a change can flow forward through a monthly series
-//! before later tabs are read), then flushed in one upsert with one audit
-//! event per touched forecast. Ids of rows created from the sheet are
+//! before later tabs are read), then flushed in one upsert. Ids of rows created from the sheet are
 //! derived from their content, so a sync that crashed between writing phai
 //! and rewriting the sheet does not duplicate them on the next run.
 
@@ -16,13 +15,10 @@ use phai_core::planning_sheet::{
     CreditCard, RowSnapshot, Section, SheetEdit, CARD_BUDGET_KIND, MONTHLY, SHEET_ORIGIN,
 };
 use phai_core::storage::FinanceStore;
-use phai_core::{AuditEvent, ForecastRecord};
+use phai_core::ForecastRecord;
 use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-
-/// `audit_log.actor_id` for writes that came from the planning sheet.
-pub(crate) const SHEET_ACTOR_ID: &str = "planning-sheet";
 
 pub(crate) struct WorkingSet {
     pub(crate) forecasts: BTreeMap<String, ForecastRecord>,
@@ -86,7 +82,7 @@ impl WorkingSet {
         }
     }
 
-    /// Forecast ids changed so far, with the audit action of the last change.
+    /// Forecast ids changed so far, with the kind of the last change.
     #[cfg(test)]
     pub(crate) fn changed(&self) -> &BTreeMap<String, &'static str> {
         &self.dirty
@@ -395,7 +391,7 @@ impl WorkingSet {
     }
 }
 
-/// Persist every changed forecast with one audit event each.
+/// Persist every changed forecast in one upsert.
 pub(crate) async fn flush(store: &dyn FinanceStore, set: &WorkingSet) -> Result<usize> {
     let records: Vec<ForecastRecord> = set
         .dirty
@@ -406,29 +402,6 @@ pub(crate) async fn flush(store: &dyn FinanceStore, set: &WorkingSet) -> Result<
         return Ok(0);
     }
     store.upsert_forecasts(&records).await?;
-    let events: Vec<AuditEvent> = records
-        .iter()
-        .map(|r| {
-            let action = set
-                .dirty
-                .get(&r.forecast_id)
-                .copied()
-                .unwrap_or("sheet_update");
-            AuditEvent::from_entity(
-                "forecast",
-                &r.forecast_id,
-                action,
-                SHEET_ACTOR_ID,
-                &format!(
-                    "{SHEET_ACTOR_ID}:{}:{}",
-                    r.forecast_id,
-                    set.now.timestamp_millis()
-                ),
-                serde_json::to_value(r).unwrap_or(Value::Null),
-            )
-        })
-        .collect();
-    store.insert_audit_events(&events).await?;
     Ok(records.len())
 }
 

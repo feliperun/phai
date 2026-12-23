@@ -2712,7 +2712,7 @@ fn tx_set_context_by_desc_dry_run_writes_nothing() {
     assert!(ctx.is_none(), "dry-run must not write context, got {ctx:?}");
 }
 
-/// Real `set-context-by-desc` applies the context and emits audit events.
+/// Real `set-context-by-desc` applies the context.
 #[test]
 fn tx_set_context_by_desc_real_applies_context() {
     let temp = TempDir::new().expect("tempdir");
@@ -2741,13 +2741,6 @@ fn tx_set_context_by_desc_real_applies_context() {
         "SELECT context FROM transactions WHERE transaction_id = 'pluggy-fixture-001'",
     );
     assert_eq!(ctx.as_deref(), Some("mercado-mes"));
-
-    // Audit event must exist.
-    let audit_count = pg_count(
-        &cluster,
-        "SELECT COUNT(*) FROM audit_log WHERE entity_id = 'pluggy-fixture-001' AND action = 'set_context_by_desc'",
-    );
-    assert!(audit_count >= 1, "audit event must be recorded");
 }
 
 /// Re-running `set-context-by-desc` with the same context is a no-op (idempotent result,
@@ -5127,20 +5120,6 @@ fn sync_pluggy_runs_forecast_orchestrator_on_installments() {
         "expected 3 remaining parcelas materialised (current=3, total=6)"
     );
 
-    // Audit log saw the orchestrator's writes — `installment` template upsert
-    // plus per-forecast upserts. Exact counts depend on the orchestrator,
-    // but at least one event of each kind must be present.
-    let template_events = pg_count_vars(
-        &cluster,
-        "SELECT COUNT(*) FROM audit_log
-         WHERE entity_type = 'forecast_template' AND entity_id = :'template_id'",
-        &[("template_id", template_id.as_str())],
-    );
-    assert!(
-        template_events >= 1,
-        "expected at least one audit event for the installment template"
-    );
-
     // Second sync, with the opt-out: no orchestrator one-liner, no new
     // forecasts. Re-running with no new transactions must remain idempotent.
     let opt_out = envs(
@@ -6326,7 +6305,7 @@ async fn serve_baseline_discard_and_end_template_endpoints() {
         .expect("unknown template request");
     assert_eq!(resp.status().as_u16(), 404);
 
-    // Persisted state: discard + end-template landed in Postgres with audits.
+    // Persisted state: discard + end-template landed in Postgres.
     let discarded_status = pg_text_vars(
         &cluster,
         "SELECT status FROM forecast WHERE forecast_id = :'forecast_id'",
@@ -6369,15 +6348,6 @@ async fn serve_baseline_discard_and_end_template_endpoints() {
         ],
     );
     assert_eq!(survivor_active, 1, "parcela before the cutoff must survive");
-    let audit_actions = pg_count(
-        &cluster,
-        "SELECT COUNT(*) FROM audit_log
-         WHERE action IN ('discard', 'end_template')",
-    );
-    assert!(
-        audit_actions >= 3,
-        "discard + end-template writes must be audited, got {audit_actions}"
-    );
 }
 
 fn account_identity(
@@ -6816,10 +6786,4 @@ fn admin_relabel_names_past_transactions_from_rule_labels() {
         description_of(&cluster, "pluggy-fixture-003").as_deref(),
         Some("Gasolina da viagem")
     );
-    let audits = pg_count(
-        &cluster,
-        "SELECT COUNT(*) FROM audit_log
-         WHERE entity_id = 'pluggy-fixture-001' AND action = 'transaction.relabel'",
-    );
-    assert_eq!(audits, 1);
 }
