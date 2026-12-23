@@ -9,8 +9,10 @@
 	--purple: #6d4aff; /* intelligence / AI — primary interactive (AA on white) */
 	--cyan: #0d9488; /* clarity / data — positive financial signal */
 	--amber: #b45309; /* alerts — used sparingly */
-	--rose: #e11d48; /* danger — overspend / expense */
-	--green: #15803d; /* success — income / within budget */
+	--rose: #e11d48; /* danger — shortfall / overspend */
+	--inflow: #2563eb; /* money in: bars and card edges, never text */
+	--outflow: #ea6a1f; /* money out: bars and card edges, never text */
+	--green: #15803d; /* success — surplus / within budget */
 	--white: #15131f; /* primary text (dark ink on white; name kept for parity) */
 	--muted: #5b5b70; /* secondary text, metadata */
 	--muted2: #9a9aae; /* decorative only — never body text */
@@ -122,6 +124,17 @@ code,
 	.mode-switch-btn {
 		padding: 4px 9px;
 		font-size: 11px;
+	}
+}
+
+/* The year chart needs its width to stay readable, so a phone scrolls it
+   sideways instead of shrinking twelve months into 300px. */
+@media (max-width: 760px) {
+	.chart-scroll {
+		overflow-x: auto;
+	}
+	.chart-scroll > .contain-chart {
+		min-width: 820px;
 	}
 }
 

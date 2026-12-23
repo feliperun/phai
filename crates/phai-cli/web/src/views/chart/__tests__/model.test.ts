@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import type { ChartMonthView } from "../../types";
 import {
 	buildModel,
+	cashTicks,
 	firstShortfallMonth,
 	solveRequiredSaving,
 } from "../model";
@@ -123,5 +124,28 @@ describe("solveRequiredSaving", () => {
 		const sol = solveRequiredSaving(model, deep);
 		expect(sol.achievable).toBe(false);
 		expect(sol.monthlySaving).toBe(1000); // the maximal possible cut
+	});
+});
+
+describe("cash scale", () => {
+	it("puts income and spend on the same upward scale", () => {
+		const model = buildModel([
+			month({ month: "2026-05", inflows: "3000", outflows: "4000", closingBalance: "500" }),
+		]);
+		expect(model.cashMin).toBe(0);
+		expect(model.cashMin + model.cashSpan).toBe(4000);
+	});
+
+	it("goes below zero only for a negative balance", () => {
+		const model = buildModel([
+			month({ month: "2026-05", inflows: "3000", outflows: "4000", closingBalance: "-700" }),
+		]);
+		expect(model.cashMin).toBe(-700);
+	});
+
+	it("marks round amounts, zero included", () => {
+		expect(cashTicks(0, 62000)).toEqual([0, 20000, 40000, 60000]);
+		expect(cashTicks(-4000, 14000)).toEqual([0, 5000, 10000]);
+		expect(cashTicks(0, 1)).toContain(0);
 	});
 });

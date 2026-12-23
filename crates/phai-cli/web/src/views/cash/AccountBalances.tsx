@@ -3,7 +3,7 @@ import { api, type AccountRow } from "../../bridge/api";
 import { formatMoney } from "../../lib/format";
 
 /**
- * Per-checking-account balances under the consolidated cash hero. The hero
+ * Per-checking-account balances inside the "Em conta hoje" card. The card
  * shows the total; this breaks it down by account (the `bank` accounts), so a
  * shared household can see "how much is in each account", not just the sum.
  */
@@ -30,54 +30,39 @@ export const AccountBalances = () => {
 	);
 	if (checking.length === 0) return null;
 
-	// Ghost chips — metadata under the hero balance, deliberately quieter than
-	// the KPI rail above (no border; the surface tint alone groups each pair).
 	return (
-		<div
-			style={{
-				display: "flex",
-				flexWrap: "wrap",
-				gap: 6,
-				marginTop: 12,
-			}}
-		>
+		<>
 			{checking.map((a) => (
 				<div
 					key={a.id}
-					className="mono"
 					title={a.label}
 					style={{
 						display: "flex",
-						alignItems: "baseline",
-						gap: 7,
-						borderRadius: "var(--radius-full)",
-						padding: "4px 11px",
-						background: "var(--surface)",
-						fontSize: 11,
+						flexWrap: "wrap",
+						justifyContent: "space-between",
+						columnGap: 8,
 					}}
 				>
 					<span
 						style={{
-							color: "var(--muted)",
-							maxWidth: 180,
 							overflow: "hidden",
 							textOverflow: "ellipsis",
 							whiteSpace: "nowrap",
 						}}
 					>
-						🏦 {a.label}
+						{a.label}
 					</span>
-					<strong
+					<span
 						style={{
-							color:
-								Number(a.balance) >= 0 ? "var(--text)" : "var(--rose)",
+							color: Number(a.balance) >= 0 ? "var(--text)" : "var(--rose)",
 							fontVariantNumeric: "tabular-nums",
+							whiteSpace: "nowrap",
 						}}
 					>
 						{formatMoney(a.balance)}
-					</strong>
+					</span>
 				</div>
 			))}
-		</div>
+		</>
 	);
 };
