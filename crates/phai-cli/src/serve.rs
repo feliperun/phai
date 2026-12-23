@@ -97,13 +97,11 @@ const WEB_CANONICAL_CATEGORY_FAMILIES: &[&str] = &[
 ];
 
 fn is_web_canonical_category(category_id: &str) -> bool {
-    if category_id == REVIEW_PENDING_CATEGORY {
-        return true;
-    }
-    let family = category_id
-        .split_once(':')
-        .map_or(category_id, |(family, _)| family);
-    WEB_CANONICAL_CATEGORY_FAMILIES.contains(&family)
+    // Aggregator slugs are never namespaced, so `family:sub` is always a
+    // category of the household, whatever the family is called.
+    category_id == REVIEW_PENDING_CATEGORY
+        || category_id.contains(':')
+        || WEB_CANONICAL_CATEGORY_FAMILIES.contains(&category_id)
 }
 
 fn canonical_web_category_id(category_id: &str) -> String {
@@ -5008,7 +5006,7 @@ mod tests {
         );
         assert_eq!(
             canonical_web_category_id("Groceries"),
-            "alimentacao:mercado"
+            "mercado:supermercado"
         );
         assert_eq!(canonical_web_category_id("Shopping"), "compras");
         assert_eq!(
@@ -5024,6 +5022,15 @@ mod tests {
             canonical_web_category_id("saude:farmacia"),
             "saude:farmacia"
         );
+    }
+
+    #[test]
+    fn web_keeps_categories_the_household_created() {
+        for id in ["mercado:supermercado", "vestuario:infantil", "hobby:cordas"] {
+            assert_eq!(canonical_web_category_id(id), id);
+        }
+        // A bare unknown slug is still an aggregator label, not a category.
+        assert_eq!(canonical_web_category_id("hobby"), "outros");
     }
 
     // ── month window helpers ──────────────────────────────────────────────
