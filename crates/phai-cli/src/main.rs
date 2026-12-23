@@ -15,7 +15,7 @@ use phai_core::models::{
     ForecastRecord, ForecastVsActualRow, RuleRecord, TransactionRecord,
 };
 use phai_core::pluggy::{sync_pluggy, SyncPluggyParams};
-use phai_core::rules::{apply_rules_with_facts, compile_rules};
+use phai_core::rules::compile_rules;
 use phai_core::splits::{
     build_split_records, parse_split_payload, validate_split_payload, SplitPayload, SplitPreview,
 };
@@ -3540,28 +3540,13 @@ async fn admin_reclassify(args: ReclassifyArgs) -> Result<()> {
     let mut audit = Vec::new();
 
     for item in &items {
-        let rule_application = apply_rules_with_facts(
-            &item.raw_description,
-            Some(item.amount),
-            Some(item.transaction_id.as_str()),
-            item.category_id.clone(),
-            item.category_id.is_some(),
-            &compiled_rules,
-        );
+        let Some(rule_application) = relabel_cmd::reclassification(item, &compiled_rules) else {
+            unchanged += 1;
+            continue;
+        };
         let new_category_id = rule_application.category_id;
         let new_source = rule_application.category_source;
         let new_context = rule_application.context;
-
-        if new_source != "rule" {
-            unchanged += 1;
-            continue;
-        }
-
-        let cat_changed = new_category_id != item.category_id;
-        if !cat_changed && new_context.is_none() {
-            unchanged += 1;
-            continue;
-        }
 
         if args.dry_run {
             println!(
