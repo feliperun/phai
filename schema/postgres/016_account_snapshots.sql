@@ -1,5 +1,4 @@
 -- Migration 016: account balance snapshots.
--- Mirrors schema/sqlite/016_account_snapshots.sql using native Postgres
 -- NUMERIC amounts, DATE snapshot dates, and TIMESTAMPTZ timestamps.
 
 CREATE TABLE IF NOT EXISTS account_snapshots (

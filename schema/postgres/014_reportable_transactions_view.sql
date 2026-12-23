@@ -1,6 +1,5 @@
 -- Migration 014: reportable transactions view excluding duplicate legacy
--- manual entries covered by a Pluggy transaction. Mirrors
--- schema/sqlite/014_reportable_transactions_view.sql.
+-- manual entries covered by a Pluggy transaction.
 --
 -- The view computes the effective transaction columns directly from
 -- transactions rather than depending on v_transactions_effective, so the

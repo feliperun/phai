@@ -13,7 +13,7 @@ import {
  *  - **Server reads** (the transaction window, categories, accounts, chart,
  *    forecasts) are seeded from the Rust bridge via `*Seeded` events and
  *    materialised into read tables. The bridge is the system of record
- *    (BigQuery/SQLite).
+ *    (Postgres).
  *  - **User writes** (a review edit, a forecast created, a forecast dragged to a
  *    new month) are event-sourced, materialised into `pendingWrites` (the flush
  *    queue) and an optimistic overlay so the UI reflects them in the same frame.
@@ -34,7 +34,7 @@ import {
  * change silently reuses the old state DB and the old rows fail to decode at
  * query time (the v5.6.0 "no data" regression). Bumping abandons the old store
  * and starts fresh — safe, because the store is a disposable cache re-seeded
- * from the bridge (BigQuery/SQLite is the source of truth).
+ * from the bridge (Postgres is the source of truth).
  * Enforced by __tests__/store-version.test.ts: change the schema and the
  * sentinel fails until you bump STORE_VERSION and re-record the fingerprint.
  */

@@ -232,7 +232,7 @@ Two layout modes, by surface:
 
 ## Web app — interaction model
 
-The app is **LiveStore-first**: reads are reactive queries over an in-browser SQLite, writes are committed locally (optimistic) and flushed to the Rust bridge → BigQuery/SQLite. **Every interaction is instant — zero perceptible delay.** Never block the UI on the network; reflect the change immediately and reconcile on ack.
+The app is **LiveStore-first**: reads are reactive queries over an in-browser SQLite, writes are committed locally (optimistic) and flushed to the Rust bridge → Postgres. **Every interaction is instant — zero perceptible delay.** Never block the UI on the network; reflect the change immediately and reconcile on ack.
 
 - **Unified Caixa + Previsões.** One view. The cash-evolution bar chart is the spine; **clicking a month's bar selects that month**, and the panel below shows that month's transactions and forecasts. Selecting a month is pure client state (instant). The selected month drives the whole view.
 - **Forecast on the bars.** Each month's bar **stacks realized over forecast** in distinct fills (realized = solid accent; forecast = the same hue at a lighter tint / hatch). Hovering a bar opens a **popover** listing that month's forecasts (description · amount), inflow/outflow split, and the projected close.

@@ -1,8 +1,7 @@
--- Migration 031: amount_cents views fix (Postgres no-op).
--- Mirrors schema/sqlite/031_amount_cents_views_fix.sql.
+-- Migration 031: reserved no-op.
 --
 -- The views were already rewritten to use exact integer cents in migration
--- 028_amount_cents_views.sql. This file exists for cross-backend migration
--- numbering parity only.
+-- 028_amount_cents_views.sql. This file exists only to keep the
+-- numbering contiguous.
 
 SELECT 1;

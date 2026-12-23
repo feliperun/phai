@@ -190,8 +190,8 @@
 <section id="arch">
   <div class="wrap">
     <h2><span class="ix">02</span> Arquitetura</h2>
-    <p class="lead">Binário único, zero cerimônia. Sem Postgres, sem Redis, sem servidor de dashboard.
-      SQLite embarcado no binário; BigQuery por HTTPS. Migrations embutidas em tempo de compilação.</p>
+    <p class="lead">Binário único, zero cerimônia. Sem Redis, sem servidor de dashboard.
+      Postgres é a única persistência. Migrations embutidas em tempo de compilação.</p>
 
     <h3>Mapa de camadas</h3>
     <div class="map">
@@ -211,7 +211,7 @@
         <div class="ttl">⚙️ phai-core <span class="tag t-data">domínio</span></div>
         <ul>
           <li><code>models.rs</code> — records do domínio</li>
-          <li><code>storage/</code> — trait <code>FinanceStore</code> + 2 impls</li>
+          <li><code>storage/</code> — trait <code>FinanceStore</code> + Postgres</li>
           <li><code>pluggy.rs</code> — cliente REST + HMAC</li>
           <li><code>rules.rs</code> — engine de classificação</li>
           <li><code>splits.rs</code>, <code>installments.rs</code></li>
@@ -220,27 +220,26 @@
         </ul>
       </div>
       <div class="layer">
-        <div class="ttl">🗄️ Persistência <span class="tag t-data">dual</span></div>
+        <div class="ttl">🗄️ Persistência <span class="tag t-data">Postgres 17</span></div>
         <ul>
-          <li><code>schema/sqlite/</code> — backend local</li>
-          <li><code>schema/bigquery/</code> — backend produção</li>
-          <li>41 migrations espelhadas, prefixo numérico compartilhado</li>
-          <li>Decimal: SQLite <code>TEXT</code> · BigQuery <code>NUMERIC</code></li>
-          <li>Idempotentes: <code>CREATE … IF NOT EXISTS</code>, <code>MERGE</code></li>
+          <li><code>schema/postgres/</code>: árvore única, 46 migrations</li>
+          <li>Banco principal em um servidor da casa</li>
+          <li>Cópia externa por push de mão única para a Neon</li>
+          <li>Decimal em <code>NUMERIC</code>, exato</li>
+          <li>Idempotentes: <code>CREATE … IF NOT EXISTS</code>, <code>ON CONFLICT</code></li>
         </ul>
       </div>
     </div>
 
-    <h3>Os 8 princípios que governam tudo</h3>
+    <h3>Os 7 princípios que governam tudo</h3>
     <div class="grid g2">
       <div class="card"><h3>1 · O banco é a verdade</h3><p>Se o relatório discorda do banco, o relatório está errado.</p></div>
       <div class="card"><h3>2 · Binário único</h3><p>Features que exigem processo longo, sidecar ou build na máquina do usuário são rejeitadas por padrão.</p></div>
       <div class="card"><h3>3 · Decimal sempre</h3><p><code>rust_decimal</code> de ponta a ponta. Nunca <code>f64</code>. Erro de ponto flutuante em finanças é visível em segundos.</p></div>
-      <div class="card"><h3>4 · Todo write é evento</h3><p>Cada mutação emite um <code>AuditEvent</code> append-only. O dataset é um log replayável.</p></div>
-      <div class="card"><h3>5 · Dual backend atrás de 1 trait</h3><p>O CLI nunca ramifica por backend. Semântica não casa → feature não embarca.</p></div>
-      <div class="card"><h3>6 · Privacidade é regra de código</h3><p>Nada pessoal no source compartilhado. Vazamento por heurística “inofensiva” é irrecuperável.</p></div>
-      <div class="card"><h3>7 · Humano por padrão, agente sob demanda</h3><p>Todo relatório tem formato humano e <code>--raw</code> JSON.</p></div>
-      <div class="card"><h3>8 · Conventional Commits + Release Please</h3><p>Zero cerimônia de release. Merge na <code>main</code> → versão + changelog automáticos.</p></div>
+      <div class="card"><h3>4 · Uma persistência atrás de 1 trait</h3><p>Só <code>PostgresStore</code> implementa <code>FinanceStore</code>. O domínio não vê SQL.</p></div>
+      <div class="card"><h3>5 · Privacidade é regra de código</h3><p>Nada pessoal no source compartilhado. Vazamento por heurística “inofensiva” é irrecuperável.</p></div>
+      <div class="card"><h3>6 · Humano por padrão, agente sob demanda</h3><p>Todo relatório tem formato humano e <code>--raw</code> JSON.</p></div>
+      <div class="card"><h3>7 · Conventional Commits + Release Please</h3><p>Zero cerimônia de release. Merge na <code>main</code> → versão + changelog automáticos.</p></div>
     </div>
 
     <h3>Fluxo de sync (Pluggy → store)</h3>
@@ -248,7 +247,6 @@
 Pluggy.list_items() → fetch_transactions()      <span class="c">// TransactionRecord[] (Decimal)</span>
   → store.<span class="a">existing_transaction_ids</span>(ids)        <span class="c">// BTreeSet&lt;String&gt;</span>
   → store.<span class="a">upsert_transactions</span>(novos + alterados) <span class="c">// idempotente, ON CONFLICT</span>
-  → store.<span class="a">insert_audit_events</span>([Sync{…}])       <span class="c">// 1 evento por write</span>
   → resumo humano  |  --json-summary</pre>
     <p class="legend">Chaves de idempotência derivadas do payload Pluggy em <code>idempotency.rs</code>.
       Re-rodar <code>sync</code> é seguro: não duplica.</p>
@@ -257,10 +255,9 @@ Pluggy.list_items() → fetch_transactions()      <span class="c">// Transaction
     <table>
       <tr><th>Camada</th><th>Tecnologia</th><th>Nota</th></tr>
       <tr><td>CLI</td><td><code>clap</code> 4.5 (derive)</td><td>Árvore de subcomandos a partir de structs</td></tr>
-      <tr><td>Local</td><td><code>rusqlite</code> 0.33 (bundled)</td><td>SQLite estático no binário</td></tr>
-      <tr><td>Cloud</td><td>BigQuery REST + service-account JWT</td><td>Sem SDK — REST manual mantém o grafo de deps fino</td></tr>
+      <tr><td>Banco</td><td><code>tokio-postgres</code></td><td>PostgreSQL 17, pool de conexões e parâmetros sempre bound</td></tr>
       <tr><td>Dinheiro</td><td><code>rust_decimal</code> 1.36</td><td>Ponta a ponta</td></tr>
-      <tr><td>HTTP</td><td><code>reqwest</code> (rustls)</td><td>Pluggy + BigQuery</td></tr>
+      <tr><td>HTTP</td><td><code>reqwest</code> (rustls)</td><td>Pluggy, Google Sheets e self-update</td></tr>
       <tr><td>Async</td><td><code>tokio</code> rt-multi-thread</td><td>Trait de storage é <code>async fn</code></td></tr>
       <tr><td>IA</td><td><code>rig-core</code></td><td>Sugestões de classificação assistidas por LLM</td></tr>
       <tr><td>Web</td><td>LiveStore + React (Vite)</td><td>Client-only, embarcado via <code>include_dir!</code></td></tr>
@@ -340,10 +337,10 @@ Pluggy.list_items() → fetch_transactions()      <span class="c">// Transaction
           Rules são <em>dados de runtime</em>, não código — único caminho para lógica pessoal.</p></div>
       <div class="card"><span class="k">PREVISÃO</span><h3>ForecastRecord · ForecastTemplateRecord</h3>
         <p>Lançamentos previstos + templates recorrentes (chave natural idempotente, ADR-0022).
-          Materialização determinística (<code>tpl-{id}-{yyyymm}</code>) faz <code>MERGE</code>, nunca empilha.</p></div>
+          Materialização determinística (<code>tpl-{id}-{yyyymm}</code>) faz upsert, nunca empilha.</p></div>
       <div class="card"><span class="k">DIVISÃO</span><h3>TransactionSplitPayload · lines · items</h3>
         <p>Um lançamento dividido em N linhas categorizadas; soma exata em <code>Decimal</code>.
-          Itens de recibo habilitam <code>report item-prices</code>. <span class="tag t-data">BigQuery-only hoje</span></p></div>
+          Itens de recibo habilitam <code>report item-prices</code>.</p></div>
       <div class="card"><span class="k">ORÇAMENTO</span><h3>CategoryBudgetRecord · BudgetStatusRow</h3>
         <p>Envelopes por categoria/mês; status orçado vs realizado.</p></div>
       <div class="card"><span class="k">COMPROMETIMENTO</span><h3>Commitment tiers</h3>
@@ -452,7 +449,7 @@ Pluggy.list_items() → fetch_transactions()      <span class="c">// Transaction
     <h2><span class="ix">06</span> O app web (<code>phai serve</code>)</h2>
     <p class="lead">LiveStore + React (Vite), <strong>client-only</strong> (sem backend de sync LiveStore),
       embarcado no binário via <code>include_dir!("web/dist")</code>. Writes descarregam na ponte Rust
-      (<code>/api/*</code>), que é o sistema de registro BigQuery/SQLite (ADR-0023).</p>
+      (<code>/api/*</code>), que grava no Postgres (ADR-0023).</p>
 
     <h3>Modelo de segurança da ponte (ADR-0036)</h3>
     <p>Sem autenticação por requisição — a fronteira de segurança é:</p>
@@ -479,7 +476,7 @@ Pluggy.list_items() → fetch_transactions()      <span class="c">// Transaction
     </table>
 
     <h3>Ativação multi-device (ADR-0034)</h3>
-    <p>Convite auto-contido criptografado por senha: empacota coordenadas BigQuery + chave de service-account
+    <p>Convite auto-contido criptografado por senha: empacota a conexão com o Postgres
       num único token <code>PHAI1E-…</code>. <strong>Argon2id</strong> deriva a chave; <strong>XChaCha20-Poly1305</strong>
       cifra o payload. O blob <em>é</em> uma credencial. Fluxo zero-CLI: convite → install → onboarding web.</p>
 
@@ -495,14 +492,12 @@ Pluggy.list_items() → fetch_transactions()      <span class="c">// Transaction
 <section id="dec">
   <div class="wrap">
     <h2><span class="ix">07</span> Decisões arquiteturais que moldam o resto</h2>
-    <p class="lead">37 ADRs em <code>docs/adr/</code>. Os que mais explicam o sistema:</p>
+    <p class="lead">45 ADRs em <code>docs/adr/</code>. Os que mais explicam o sistema:</p>
     <table id="adr-table">
       <tr><th>ADR</th><th>Decisão</th><th>Consequência</th></tr>
       <tr><td>0001</td><td>Binário único Rust</td><td>Sem runtime externo; tudo embarcado</td></tr>
-      <tr><td>0002</td><td><code>FinanceStore</code> dual-backend</td><td>SQLite local + BigQuery prod atrás de 1 trait</td></tr>
+      <tr><td>0002</td><td>Trait <code>FinanceStore</code></td><td>Uma costura única entre domínio e persistência</td></tr>
       <tr><td>0003</td><td><code>rust_decimal</code> ponta a ponta</td><td>Zero float em dinheiro</td></tr>
-      <tr><td>0005</td><td>Audit events append-only</td><td>Dataset replayável; correções seguras</td></tr>
-      <tr><td>0006</td><td>Migrations espelhadas idempotentes</td><td>Paridade dos 2 backends revisável lado a lado</td></tr>
       <tr><td>0007</td><td>Self-update atômico + SHA-256</td><td>rename atômico + <code>execv</code> com sentinela anti-loop</td></tr>
       <tr><td>0010 / 0025</td><td>Ciclo de cobrança + bill explosion</td><td>Regime de caixa: fatura explode no mês pago</td></tr>
       <tr><td>0014 / 0015</td><td>Anatomia da transação + replicação</td><td>Campos humanos separados do texto técnico</td></tr>
@@ -512,14 +507,10 @@ Pluggy.list_items() → fetch_transactions()      <span class="c">// Transaction
       <tr><td>0030 / 0032</td><td>Commitment tiers + override por tx</td><td>Classificação de comprometimento granular</td></tr>
       <tr><td>0034</td><td>Convite criptografado auto-contido</td><td>Ativação multi-device zero-CLI</td></tr>
       <tr><td>0036</td><td>Ponte serve sem auth por requisição</td><td>Loopback + Host/Origin é a fronteira</td></tr>
+      <tr><td>0043</td><td>Postgres como única persistência</td><td>Uma árvore de migrations, um banco para todos os devices</td></tr>
+      <tr><td>0044</td><td>Daemon de usuário na porta 4317</td><td>Reinicia e atualiza sem root</td></tr>
+      <tr><td>0045</td><td>Sem log de auditoria</td><td>Menos escrita; histórico vem dos backups</td></tr>
     </table>
-
-    <div class="callout warn">
-      <strong>Dívida de paridade conhecida.</strong> Splits + analytics de itens de recibo são
-      <em>BigQuery-only</em> hoje. O SQLite retorna <code>split_bigquery_only_error()</code>. Portar exige
-      migration SQLite de split, tradução <code>MERGE</code>→<code>UPSERT</code> em 5 métodos, e reproduzir
-      <code>item_prices</code> sem a camada analítica do BigQuery (provável FTS5). É a única quebra deliberada do ADR-0002.
-    </div>
   </div>
 </section>
 
@@ -537,9 +528,8 @@ Pluggy.list_items() → fetch_transactions()      <span class="c">// Transaction
       <div class="card"><span class="k">BUGS</span><h3>1 crash real corrigido</h3>
         <p><span class="tag t-data">B3</span> panic em <code>card_open_bill_due_date</code> com <code>month_ref</code> malformado (“2026-13”).
         Dedup forecast confirmado correto + cobertura nova.</p></div>
-      <div class="card"><span class="k">PERFORMANCE</span><h3>Cache + custo BQ</h3>
-        <p><span class="tag t-perf">P1</span> <code>maximumBytesBilled=20GiB</code> (limita custo GCP).
-        <span class="tag t-perf">P2/P3</span> cache <code>moka</code> LRU 256 + invalidação granular por recurso.</p></div>
+      <div class="card"><span class="k">PERFORMANCE</span><h3>Cache</h3>
+        <p><span class="tag t-perf">P2/P3</span> cache <code>moka</code> LRU 256 + invalidação granular por recurso.</p></div>
       <div class="card"><span class="k">DEPENDÊNCIAS</span><h3>RUSTSEC fechado</h3>
         <p>bump <code>quinn-proto</code> 0.11.15 (RUSTSEC-2026-0185) — destravou o <code>cargo audit</code> em todo branch.</p></div>
     </div>
@@ -557,8 +547,6 @@ Pluggy.list_items() → fetch_transactions()      <span class="c">// Transaction
     <h3>Pontos de atenção em aberto</h3>
     <ul>
       <li><strong>MonthDetail</strong> reimplementa filtro inline em vez de <code>filterTransactions</code> — em sync mas sem teste (issue #227).</li>
-      <li><strong>Daemon porta-80</strong> roda como root via launchd; binário em disco já é v5.28.2, falta restart manual (sudo).</li>
-      <li><strong>Paridade de splits</strong> SQLite ↔ BigQuery (acima).</li>
     </ul>
   </div>
 </section>
@@ -617,31 +605,32 @@ Pluggy.list_items() → fetch_transactions()      <span class="c">// Transaction
     "0030":"0030-commitment-tiers","0031":"0031-persisted-planning-overlay",
     "0032":"0032-per-transaction-tier-override","0033":"0033-recurring-human-review-replication",
     "0034":"0034-self-contained-encrypted-invite","0035":"0035-google-sheets-export",
-    "0036":"0036-serve-bridge-no-per-request-auth"
+    "0036":"0036-serve-bridge-no-per-request-auth",
+    "0043":"0043-postgres-only-persistence","0044":"0044-user-agent-daemon",
+    "0045":"0045-no-audit-log"
   };
 
   // ── code/file registry (token → metadata) ────────────────────────────────
   function f(path,desc){return {path:path,desc:desc};}
   var CODE = {
-    "models.rs":f("crates/phai-core/src/models.rs","Records planos do domínio: TransactionRecord, AuditEvent, AccountRecord, ForecastRecord, CardSummaryRow… Uma linha entra, uma linha sai — join e shape ficam nas views SQL."),
+    "models.rs":f("crates/phai-core/src/models.rs","Records planos do domínio: TransactionRecord, AccountRecord, ForecastRecord, CardSummaryRow… Uma linha entra, uma linha sai — join e shape ficam nas views SQL."),
     "storage/mod.rs":f("crates/phai-core/src/storage/mod.rs","Define a trait FinanceStore (a única costura domínio↔persistência), open_store() e validate_table_name (allowlist de identificadores dinâmicos)."),
-    "FinanceStore":f("crates/phai-core/src/storage/mod.rs","Trait async Send+Sync, ~50 métodos, 1 impl por backend (SQLite local, BigQuery prod). Relatórios são métodos de primeira classe que empacotam a regra de negócio."),
-    "storage/local.rs":f("crates/phai-core/src/storage/local.rs","Implementação SQLite do FinanceStore (rusqlite, bundled). Backend local/dev/testes E2E. Params bound, upserts ON CONFLICT."),
-    "storage/bigquery.rs":f("crates/phai-core/src/storage/bigquery.rs","Implementação BigQuery via REST + service-account JWT (sem SDK). Backend produção/multi-device. Splits e item-prices vivem aqui (BQ-only hoje)."),
+    "FinanceStore":f("crates/phai-core/src/storage/mod.rs","Trait async Send+Sync, implementado só por PostgresStore. Relatórios são métodos de primeira classe que empacotam a regra de negócio."),
+    "storage/postgres.rs":f("crates/phai-core/src/storage/postgres.rs","Implementação Postgres do FinanceStore (tokio-postgres). Params bound, upserts ON CONFLICT."),
     "serve.rs":f("crates/phai-cli/src/serve.rs","Servidor web local (axum) do `phai serve`. Loopback-only, guard de Host/Origin (anti-rebinding+CSRF), security headers, ponte /api/* para o store."),
-    "invite.rs":f("crates/phai-core/src/invite.rs","Convites de ativação auto-contidos e cifrados (ADR-0034): Argon2id deriva a chave, XChaCha20-Poly1305 cifra o payload BigQuery+service-account num token PHAI1E-…"),
+    "invite.rs":f("crates/phai-core/src/invite.rs","Convites de ativação auto-contidos e cifrados (ADR-0034): Argon2id deriva a chave, XChaCha20-Poly1305 cifra a conexão com o Postgres num token PHAI1E-…"),
     "idempotency.rs":f("crates/phai-core/src/idempotency.rs","Deriva chaves estáveis de payloads (id Pluggy, hash de conteúdo para entradas manuais). Re-rodar sync não duplica; forecast key ignora status (dedup ativo/active)."),
-    "pluggy.rs":f("crates/phai-core/src/pluggy.rs","Cliente REST do agregador Pluggy: credenciais HMAC, refresh automático de token, paginação interna. Único módulo de rede além de BigQuery e self-update."),
+    "pluggy.rs":f("crates/phai-core/src/pluggy.rs","Cliente REST do agregador Pluggy: credenciais HMAC, refresh automático de token, paginação interna. Pagina e refaz o token sozinho."),
     "rules.rs":f("crates/phai-core/src/rules.rs","Engine de classificação: RuleRecord + matching ordenado first-match-wins sobre raw_description, conta, faixa de valor e data. Rules são dados de runtime, nunca código."),
     "splits.rs":f("crates/phai-core/src/splits.rs","Divisão de um lançamento em N linhas categorizadas; soma exata em Decimal. Itens de recibo habilitam report item-prices."),
     "installments.rs":f("crates/phai-core/src/installments.rs","Detecção de cadeias de parcela (PARC 2/12, marcadores Pluggy) para mostrar 'X de Y' e projetar o fim da cadeia."),
     "human_format.rs":f("crates/phai-cli/src/human_format.rs","Formatadores WhatsApp-friendly: agrupado, emoji, legível no celular. Formatação de locale acontece no último passo."),
     "main.rs":f("crates/phai-cli/src/main.rs","Árvore de subcomandos clap (derive) + dispatch. Ponto de entrada do binário."),
-    "migrations.rs":f("crates/phai-core/src/migrations.rs","Registro de migrations embarcadas (include_str!) — espelhadas em schema/sqlite/ e schema/bigquery/ com prefixo numérico compartilhado."),
+    "migrations.rs":f("crates/phai-core/src/migrations.rs","Registro de migrations embarcadas (include_str!) — árvore única em schema/postgres/."),
     "enrich.rs":f("crates/phai-cli/src/enrich.rs","Subcomando `enrich` — orquestra o pipeline de enriquecimento (pluggy_map, cnpj, heuristics, fuzzy, llm, rule_gen)."),
     "forecast_cmd.rs":f("crates/phai-cli/src/forecast_cmd.rs","Comandos de forecast/previsão e materialização de templates recorrentes."),
     "mcp.rs":f("crates/phai-cli/src/mcp.rs","Servidor MCP read-only (ADR-0027): expõe self-exec read-only para assistentes de IA."),
-    "config.rs":f("crates/phai-core/src/config.rs","ConfigPaths (diretórios OS-apropriados) + AppConfig (backend, credenciais, actor_id de auditoria)."),
+    "config.rs":f("crates/phai-core/src/config.rs","ConfigPaths (diretórios OS-apropriados) + AppConfig (database_url, credenciais, actor_id)."),
     "prompt.rs":f("crates/phai-core/src/enrichment/prompt.rs","System prompt do estágio LLM do enriquecimento (rig-core)."),
     "lib/derivations.ts":f("crates/phai-cli/web/src/lib/derivations.ts","O cérebro do front (~1100 linhas): filterTransactions, groupByCategory, computeMonthSums, buildWarPlan, commitmentTier, buildEnvelopeWrites. Funções puras memoizadas."),
     "views/Dashboard.tsx":f("crates/phai-cli/web/src/views/Dashboard.tsx","Tela principal: hero + gráfico de planejamento; deriva séries client-side memoizadas a partir do store LiveStore."),

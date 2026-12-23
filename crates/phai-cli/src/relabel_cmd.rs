@@ -11,10 +11,11 @@ use clap::Args;
 use phai_core::installments::enrich_description_from_metadata;
 use phai_core::migrations::run_migrations;
 use phai_core::pluggy::rule_match_text;
-use phai_core::rules::{apply_rules_with_facts, compile_rules, labeled_description, CompiledRule};
+use phai_core::rules::{
+    apply_rules_with_facts, compile_rules, labeled_description, CompiledRule, RuleApplication,
+};
 use phai_core::storage::{open_store, FinanceStore, TransactionAnatomyPatch};
-use phai_core::{AuditEvent, TransactionRecord};
-use serde_json::json;
+use phai_core::TransactionRecord;
 use uuid::Uuid;
 
 use crate::load_config;
@@ -24,6 +25,38 @@ pub(crate) struct RelabelArgs {
     /// Show which transactions would be named, without writing.
     #[arg(long)]
     dry_run: bool,
+}
+
+/// Run the rules over a stored transaction with the same text a sync matches:
+/// a bare "Transferência Recebida" carries its payer only in the metadata.
+fn reapply_rules(item: &TransactionRecord, rules: &[CompiledRule]) -> RuleApplication {
+    let text = rule_match_text(
+        &item.raw_description,
+        item.metadata_json.pointer("/raw/paymentData"),
+        item.tx_type == "credit",
+    );
+    apply_rules_with_facts(
+        &text,
+        Some(item.amount),
+        Some(item.transaction_id.as_str()),
+        item.category_id.clone(),
+        item.category_id.is_some(),
+        rules,
+    )
+}
+
+/// What `admin reclassify` would write for a transaction, or `None` when it
+/// stays as it is. A hand-picked category wins over any rule, as in a sync.
+pub(crate) fn reclassification(
+    item: &TransactionRecord,
+    rules: &[CompiledRule],
+) -> Option<RuleApplication> {
+    if item.category_source == "manual" {
+        return None;
+    }
+    let applied = reapply_rules(item, rules);
+    let changed = applied.category_id != item.category_id || applied.context.is_some();
+    (applied.category_source == "rule" && changed).then_some(applied)
 }
 
 /// A transaction and the name its rule gives it.
@@ -49,21 +82,7 @@ pub(crate) fn relabel_plan(
                 .is_none_or(|d| d.trim().is_empty())
         })
         .filter_map(|tx| {
-            let raw = tx.metadata_json.get("raw");
-            let text = rule_match_text(
-                &tx.raw_description,
-                raw.and_then(|r| r.get("paymentData")),
-                tx.tx_type == "credit",
-            );
-            let label = apply_rules_with_facts(
-                &text,
-                Some(tx.amount),
-                Some(tx.transaction_id.as_str()),
-                tx.category_id.clone(),
-                tx.category_id.is_some(),
-                rules,
-            )
-            .label?;
+            let label = reapply_rules(tx, rules).label?;
             let installment =
                 enrich_description_from_metadata(&tx.raw_description, &tx.metadata_json);
             Some(Relabel {
@@ -90,15 +109,6 @@ async fn write(store: &dyn FinanceStore, actor_id: &str, item: &Relabel) -> Resu
         )
         .await
         .with_context(|| format!("update_transaction_anatomy falhou: {}", item.transaction_id))?;
-    let audit = AuditEvent::from_entity(
-        "transaction",
-        &item.transaction_id,
-        "transaction.relabel",
-        actor_id,
-        &idempotency_key,
-        json!({ "description": item.description, "source": "rule_label" }),
-    );
-    store.insert_audit_events(&[audit]).await?;
     Ok(())
 }
 
@@ -141,7 +151,7 @@ mod tests {
     use super::*;
     use phai_core::RuleRecord;
     use rust_decimal::Decimal;
-    use serde_json::Value;
+    use serde_json::{json, Value};
 
     fn tx(id: &str, raw: &str, description: Option<&str>, metadata: Value) -> TransactionRecord {
         let now = Utc::now();
@@ -230,5 +240,40 @@ mod tests {
             relabel_plan(&txs, &rules)[0].description,
             "Revisão do carro 2/4"
         );
+    }
+
+    const SALARY_RULE: &str = r#"{"id":"salary","match":{"contains_any":["transferencia recebida|empresa exemplo"]},"set":{"category":"Receitas","subcategory":"Salario"}}"#;
+
+    fn salary_transfer() -> TransactionRecord {
+        TransactionRecord {
+            tx_type: "credit".to_string(),
+            category_id: Some("transferencias".to_string()),
+            ..tx(
+                "t1",
+                "Transferência Recebida",
+                None,
+                json!({ "raw": { "paymentData": { "payer": { "name": "Empresa Exemplo S.A." } } } }),
+            )
+        }
+    }
+
+    #[test]
+    fn reclassify_sees_the_payer_of_a_bare_incoming_transfer() {
+        let applied = reclassification(&salary_transfer(), &rules(SALARY_RULE)).unwrap();
+        assert_eq!(applied.category_id.as_deref(), Some("receitas:salario"));
+    }
+
+    #[test]
+    fn reclassify_keeps_a_hand_picked_category() {
+        let mut item = salary_transfer();
+        item.category_source = "manual".to_string();
+        assert!(reclassification(&item, &rules(SALARY_RULE)).is_none());
+    }
+
+    #[test]
+    fn reclassify_leaves_a_settled_transaction_alone() {
+        let mut item = salary_transfer();
+        item.category_id = Some("receitas:salario".to_string());
+        assert!(reclassification(&item, &rules(SALARY_RULE)).is_none());
     }
 }

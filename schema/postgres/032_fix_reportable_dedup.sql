@@ -1,8 +1,6 @@
--- Migration 032: fix v_transactions_reportable dedup (Postgres no-op).
--- Mirrors schema/sqlite/032_fix_reportable_dedup.sql.
+-- Migration 032: reserved no-op.
 --
--- The correlated-subquery issue only affects BigQuery. The Postgres reportable
--- view already computes its dedup filter with a local CTE in migration 028.
--- This file exists for cross-backend numbering parity.
+-- The reportable view already computes its dedup filter with a local CTE in
+-- migration 028. This file keeps the numbering contiguous.
 
 SELECT 1;

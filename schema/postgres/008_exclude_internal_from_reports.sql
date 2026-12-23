@@ -1,5 +1,4 @@
 -- Migration 008: exclude internal movements from aggregate reports.
--- Mirrors schema/sqlite/008_exclude_internal_from_reports.sql.
 -- Credit-card bill payments are transfers between own accounts, not real
 -- expenses. Category: credit-card-payment.
 

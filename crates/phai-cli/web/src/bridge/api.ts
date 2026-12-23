@@ -1,9 +1,9 @@
 /**
  * Bridge client — talks to the Rust `phai serve` HTTP API.
  *
- * Reads (GET) pull the system-of-record data (BigQuery/SQLite) to seed
- * LiveStore. Writes flush committed user actions so the Rust side can apply them
- * with an audit trail. Each flush kind has its own endpoint:
+ * Reads (GET) pull the system-of-record data (Postgres) to seed
+ * LiveStore. Writes flush committed user actions so the Rust side can apply them.
+ * Each flush kind has its own endpoint:
  *  - review edits   → POST /api/events
  *  - forecast moves → POST /api/forecast/move
  *  - forecast adds  → POST /api/forecast
@@ -468,8 +468,6 @@ export interface UpdateResult {
 export interface ActivationStatus {
 	activated: boolean;
 	label: string | null;
-	projectId: string | null;
-	datasetId: string | null;
 	syncAvailable: boolean;
 }
 

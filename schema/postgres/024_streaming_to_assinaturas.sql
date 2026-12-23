@@ -1,5 +1,4 @@
 -- Migration 024: move `moradia:streaming` → `assinaturas:streaming`.
--- Mirrors schema/sqlite/024_streaming_to_assinaturas.sql.
 --
 -- 1. Inserts `assinaturas:streaming` if missing (idempotent).
 -- 2. Re-routes all transactions, forecasts and budgets from

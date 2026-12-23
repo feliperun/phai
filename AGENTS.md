@@ -86,7 +86,6 @@ CI mirrors this and runs on every PR (`.github/workflows/ci.yml`) without any cl
 - `anyhow::Result` with `.context()` for error propagation in CLI/storage seams. No `.unwrap()` in production code paths — only in tests and clearly proven invariants.
 - **All monetary amounts use `rust_decimal::Decimal`. Never `f64`, never `f32`.** Parse from strings, serialize via the `serde` feature.
 - SQL parameters are **bound**, never string-interpolated. The only exception is table identifiers validated against the allowlist in `storage::mod::validate_table_name`.
-- Every write operation emits an `AuditEvent` (see [docs/ABSTRACTIONS.md](docs/ABSTRACTIONS.md#audit-events)).
 - New migrations are **idempotent** and land **only in `schema/postgres/`** in the same commit as the code that needs them (see [ADR-0043](docs/adr/0043-postgres-only-persistence.md)); Postgres is the only persistence. Numbering is monotonic.
 - No `#[allow(...)]` to silence clippy. Fix the code.
 
@@ -148,7 +147,6 @@ Before merging or releasing, confirm:
 - [ ] `cargo fmt`, `cargo clippy -D warnings`, `cargo test --workspace` all pass locally.
 - [ ] `sentrux check .` passes; `sentrux gate .` shows no degradation on touched files.
 - [ ] CI is green on the PR (`.github/workflows/ci.yml`).
-- [ ] If a write path changed: an `AuditEvent` is emitted and the schema accepts it.
 - [ ] If a migration was added: it exists only in `schema/postgres/`, is idempotent, and `migrations.rs` includes it.
 - [ ] If a public CLI flag, subcommand, or report changed: `README.md` is updated.
 - [ ] If a structural decision was made: an ADR is in `docs/adr/` and the index in `docs/adr/README.md` is updated.

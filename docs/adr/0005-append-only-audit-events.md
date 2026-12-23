@@ -2,7 +2,8 @@
 type: ADR
 id: "0005"
 title: "Append-only `AuditEvent` log on every write"
-status: active
+status: superseded
+superseded_by: "0045"
 date: 2026-01-12
 ---
 

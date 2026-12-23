@@ -36,9 +36,8 @@ phai addresses all four with the same architectural choice: **a local-or-persona
 
 The shape that breaks the cycle is not another UI. It is a system that:
 
-- **Owns the data.** Pluggy syncs into a database the user controls (SQLite on disk, or BigQuery in the user's GCP project).
+- **Owns the data.** Pluggy syncs into a database the user controls (their own Postgres).
 - **Exposes everything.** SQL is the API. The CLI is convenience. Reports are presets.
-- **Is replayable.** Every write is an event. You can rebuild every report from scratch, audit every change, undo any correction.
 - **Speaks both audiences.** Human reports are formatted for phone reading. `--raw` JSON exists for the same query.
 
 A runtime, not an app. The author's daily WhatsApp pipeline is one consumer of that runtime; an AI agent answering finance questions is another; the `phai serve` web app is a third. None of them is *the* product. The runtime is.
@@ -71,10 +70,6 @@ Moving money between your own accounts is not income or expense. Internal-catego
 
 `12x R$ 200` is not 12 unrelated R$ 200 charges. It is one decision, twelve payments. `installments.rs` recognizes parcela markers (Pluggy structured and free-text), groups them into chains, and projects the end. This is what makes "I'm still paying off the trip" a tractable question.
 
-### Every write is an event
-
-The append-only audit log is the foundation of trust. When something looks wrong in a report, you don't guess — you replay. When you make a correction, you don't lose the prior state. Over years, this is the difference between a database you trust and one you doubt.
-
 ### Human format is the default, JSON is a peer
 
 Every report works on a phone first. Emoji prefixes, category grouping, a single number that summarizes the period. `--raw` is the same data shaped for an agent. Both are first-class — neither is a fallback.
@@ -93,13 +88,13 @@ Floats never touch an amount. `rust_decimal::Decimal` from the API to the databa
 
 Install: a `curl | bash` and you have `phai`. Update: the running binary fetches the next release, verifies the SHA-256, atomically swaps itself, and re-execs. No package manager. No upgrade ceremony. No version skew between machines.
 
-### Dual backend behind one trait
+### One database, reachable from every device
 
-Local-first via SQLite for the user who lives on one machine. BigQuery for the user with multiple devices. Same CLI, same reports — the `FinanceStore` trait makes the backend invisible to everything above storage.
+Postgres is the only store, on a machine the user owns. One device or several, the same database answers. An off-site copy is a scheduled push, not a second source of truth.
 
 ### Open source, exit-friendly
 
-The runtime is MIT-licensed. The schemas are SQL files in the repo. The audit log is queryable. If something better comes along, you take your database and leave. The exit door is always open by design.
+The runtime is MIT-licensed. The schemas are SQL files in the repo. If something better comes along, you take your database and leave. The exit door is always open by design.
 
 ### Privacy is a code rule
 
@@ -117,13 +112,13 @@ A single user runs `phai` on a laptop. Pluggy syncs nightly. Reports run on dema
 
 **Stage 2: Couples and households**
 
-The same runtime, deployed to BigQuery, becomes shared across two people. Category overrides land in a shared Sheet. Both users sync their accounts; the audit log distinguishes who did what. Reports gain a "by actor" lens.
+The same database, reachable by both devices, becomes shared across two people. Category overrides land in a shared Sheet. Both users sync their accounts, and each row carries the actor that wrote it. Reports gain a "by actor" lens.
 
 **Stage 3: Indie operators**
 
-Freelancers and indie founders use the same runtime to separate personal and business finance, run cashflow projections, and answer "should I take this contract?" with real data. Multi-account, multi-currency, multi-tax-regime — all expressible as views over the same event log.
+Freelancers and indie founders use the same runtime to separate personal and business finance, run cashflow projections, and answer "should I take this contract?" with real data. Multi-account, multi-currency, multi-tax-regime — all expressible as views over the same data.
 
-What stays constant across stages: the runtime, the SQL surface, the audit log, the decimal precision, the conventional commits → release pipeline. The trajectory extends — it does not pivot.
+What stays constant across stages: the runtime, the SQL surface, the decimal precision, the conventional commits → release pipeline. The trajectory extends — it does not pivot.
 
 ### Early adopters
 
@@ -142,11 +137,10 @@ Broader audiences follow as the install surface widens and the convention librar
 
 1. **The database is the source of truth.** Reports, agents, UIs are derivations. The database wins every disagreement.
 2. **Decimal precision, end-to-end.** `rust_decimal::Decimal` everywhere. No `f64` on money.
-3. **Every write is an event.** Append-only audit log. Replayable by construction.
-4. **One binary, atomic update.** Single-binary install; in-place upgrade with SHA-256 verification.
-5. **Dual backend behind one trait.** SQLite local-first, BigQuery production. Same CLI, same reports.
-6. **Categorization is a function.** Rules + views resolve effective category. Never stored on the row.
-7. **Human-friendly default, machine-friendly peer.** Every report has both a human and a `--raw` JSON shape.
-8. **Privacy is a code rule.** No personal data in shared source. Classification lives in runtime data.
-9. **Conventional Commits drive release.** Release Please owns the version and the changelog. No manual ceremony.
+3. **One binary, atomic update.** Single-binary install; in-place upgrade with SHA-256 verification.
+4. **One persistence behind one trait.** Postgres only. Domain code never sees SQL.
+5. **Categorization is a function.** Rules + views resolve effective category. Never stored on the row.
+6. **Human-friendly default, machine-friendly peer.** Every report has both a human and a `--raw` JSON shape.
+7. **Privacy is a code rule.** No personal data in shared source. Classification lives in runtime data.
+8. **Conventional Commits drive release.** Release Please owns the version and the changelog. No manual ceremony.
 10. **Conventions over configuration.** Standard category infrastructure, standard internal-transfer handling, standard installment detection — all work out of the box; users can extend via rules.

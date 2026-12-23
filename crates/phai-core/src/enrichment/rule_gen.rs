@@ -89,7 +89,7 @@ pub fn generate_rule_body(result: &EnrichmentResult) -> Result<String> {
 }
 
 /// Build the full `RuleRecord` ready for upsert. `actor_id` carries the
-/// audit identity; `idempotency_key` mirrors the convention used by the
+/// identity; `idempotency_key` mirrors the convention used by the
 /// `rule add` CLI (`rule:{rule_id}`).
 pub fn build_rule_record(result: &EnrichmentResult, actor_id: &str) -> Result<RuleRecord> {
     let kw = keyword_from_result(result)?;

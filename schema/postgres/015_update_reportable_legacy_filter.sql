@@ -1,5 +1,4 @@
 -- Migration 015: update the reportable transactions legacy filter.
--- Mirrors schema/sqlite/015_update_reportable_legacy_filter.sql.
 --
 -- Postgres uses CREATE OR REPLACE so the reporting views that depend on
 -- v_transactions_reportable stay in place while its definition is refreshed.

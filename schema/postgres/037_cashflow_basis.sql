@@ -1,6 +1,5 @@
 -- Migration 037: cash-flow basis canonical model (`cash_month`).
--- Mirrors schema/sqlite/037_cashflow_basis.sql. Postgres uses JSONB
--- extraction, to_char month bucketing, and native NUMERIC amounts.
+-- Postgres uses JSONB extraction, to_char month bucketing, and native NUMERIC amounts.
 --
 -- Establishes a single canonical "cash month" per reportable transaction:
 --   * non-card accounts: the transaction's own month — cash moves immediately;

@@ -1,9 +1,8 @@
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use phai_core::enrichment::types::CnpjInfo;
 use phai_core::models::{
-    AccountRecord, AccountSnapshotRecord, AuditEvent, CategoryBudgetRecord, CategoryRecord,
-    ForecastRecord, ForecastTemplateRecord, PlanChangeRecord, PlanScenarioRecord, RuleRecord,
-    TransactionRecord,
+    AccountRecord, AccountSnapshotRecord, CategoryBudgetRecord, CategoryRecord, ForecastRecord,
+    ForecastTemplateRecord, PlanChangeRecord, PlanScenarioRecord, RuleRecord, TransactionRecord,
 };
 use phai_core::splits::{build_split_records, validate_split_payload, SplitPayload};
 use phai_core::storage::postgres::PostgresStore;
@@ -1506,39 +1505,10 @@ async fn postgres_store_transaction_mutations() {
         .unwrap();
     assert!(store.commitment_tier_overrides().await.unwrap().is_empty());
 
-    let event = AuditEvent {
-        event_id: "evt-1".to_string(),
-        entity_type: "transaction".to_string(),
-        entity_id: "tx-mut".to_string(),
-        action: "annotate".to_string(),
-        actor_id: "actor".to_string(),
-        event_timestamp: ts(2, 10, 12),
-        idempotency_key: "evt-key-1".to_string(),
-        diff_json: json!({"field": "category"}),
-    };
-    assert_eq!(
-        store
-            .insert_audit_events(std::slice::from_ref(&event))
-            .await
-            .unwrap(),
-        1
-    );
-    let mut duplicate = event.clone();
-    duplicate.action = "changed".to_string();
-    assert_eq!(store.insert_audit_events(&[duplicate]).await.unwrap(), 1);
-    assert_eq!(store.count_rows("audit_log").await.unwrap(), 1);
-
-    store
-        .mark_enrichment_attempted("tx-mut", "actor", "enrich-key")
-        .await
-        .unwrap();
+    store.mark_enrichment_attempted("tx-mut").await.unwrap();
     let marked = store.transaction_by_id("tx-mut").await.unwrap().unwrap();
     assert!(marked.enrichment_attempted_at.is_some());
-    assert_eq!(store.count_rows("audit_log").await.unwrap(), 2);
-    assert!(store
-        .mark_enrichment_attempted("missing", "actor", "enrich-key-2")
-        .await
-        .is_err());
+    assert!(store.mark_enrichment_attempted("missing").await.is_err());
 
     let detail = store
         .transaction_split_detail("tx-mut")

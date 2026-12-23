@@ -63,7 +63,7 @@ pub fn is_known_llm_category_pair(category: &str, subcategory: &str) -> bool {
 
 /// Information returned by the BrasilAPI `cnpj/v1/{cnpj}` endpoint.
 ///
-/// Stored in both the in-memory (moka) cache and the SQLite `cnpj_cache`
+/// Stored in both the in-memory (moka) cache and the `cnpj_cache`
 /// table for cross-run reuse.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CnpjInfo {

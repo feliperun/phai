@@ -1,5 +1,4 @@
 -- Migration 043: an OFX row one day off its Pluggy twin is still a duplicate.
--- Mirrors schema/sqlite/043_reportable_ofx_day_shift.sql.
 --
 -- OFX statements and Pluggy disagree by a day on some postings (the bank's
 -- statement date vs. Pluggy's UTC timestamp), so migration 038's exact-date
@@ -7,8 +6,7 @@
 -- OFX dedup now matches a Pluggy row with the same account, amount_cents and
 -- normalised raw_description dated within one day. The posted-installment
 -- dedup introduced by migration 042 is preserved; everything else is
--- unchanged. This mirrors the SQLite anti-join using native Postgres JSONB
--- extraction and DATE arithmetic.
+-- unchanged.
 --
 -- Postgres note: v_transactions_reportable, v_transactions_cashbasis and
 -- v_card_open_now are computed directly from `transactions` (with the effective

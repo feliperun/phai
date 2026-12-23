@@ -6,7 +6,7 @@ import { useEffect } from "react";
  *
  * Queued writes live in LiveStore's OPFS store, so they are NOT lost when the
  * tab closes — they flush on the next open. But they have not yet reached the
- * system of record (BigQuery), so closing now and reopening on another machine
+ * system of record (Postgres), so closing now and reopening on another machine
  * (or after a cache clear / fresh install) would silently miss them. While
  * `pendingCount > 0` we arm the browser's native "leave site?" dialog; once
  * everything is synced the guard disarms so normal navigation is never blocked.

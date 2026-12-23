@@ -1,4 +1,4 @@
--- Mirrors schema/sqlite/003_create_views.sql.
+-- Reporting views.
 
 CREATE OR REPLACE VIEW v_daily_pulse AS
 SELECT

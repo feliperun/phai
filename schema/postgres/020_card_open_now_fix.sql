@@ -1,5 +1,4 @@
 -- Migration 020: fix v_card_open_now semantics.
--- Mirrors schema/sqlite/020_card_open_now_fix.sql.
 --
 -- The user-facing intent is "what do you owe right now?" — the most recent
 -- CLOSED cycle that has an open balance, not the cycle still accruing

@@ -1,7 +1,7 @@
 ---
 name: phai
 description: >
-  Runtime financeiro da OpenClaw baseado em phai + BigQuery. Sincroniza Pluggy,
+  Runtime financeiro da OpenClaw baseado em phai + Postgres. Sincroniza Pluggy,
   grava descrição/estabelecimento/propósito/categoria direto no banco canônico e gera relatórios determinísticos
   via CLI única.
 metadata:
@@ -19,13 +19,12 @@ Use esta skill para qualquer operação financeira da OpenClaw.
 
 ## Princípios
 
-- Fonte de verdade dos dados: BigQuery (dataset configurado no runtime)
+- Fonte de verdade dos dados: Postgres (`database_url` configurado no runtime)
 - Fonte de verdade do processamento: binário `phai`
 - Não usar `skills/finance-analyzer/*`
-- Não rodar scripts Python de planilha; o app web (`phai serve`) lê o BigQuery via o binário `phai`
+- Não rodar scripts Python de planilha; o app web (`phai serve`) lê o banco via o binário `phai`
 - Não inventar formato de report quando a CLI já fornece saída padrão suficiente
 - Priorizar os padrões de UX e classificação definidos em `REPORTING_UX.md`
-- Fluxo de `tx split` é BigQuery-only no runtime Ford; backend `local` deve ser tratado como não suportado
 
 ## Wrapper oficial
 
@@ -189,7 +188,7 @@ Fluxo recomendado via WhatsApp/OpenClaw:
 ```bash
 # Sempre passar --owner <nome> para escopar pela pessoa que está conversando
 # (Ford = "felipe", OpenClaw da Aline = "aline"). Isso filtra a fila para
-# as contas daquele owner — ver accounts.owner no BigQuery.
+# as contas daquele owner — ver accounts.owner no banco.
 bash skills/phai/finance.sh tx review-human --summary --owner felipe --json
 bash skills/phai/finance.sh tx review-human --kind all --limit 5 --owner felipe --json
 bash skills/phai/finance.sh tx review-human --transaction-id ID \
@@ -201,37 +200,37 @@ bash skills/phai/finance.sh tx review-human --transaction-id ID \
   --json
 ```
 
-Pré-visualizar split de transação (BigQuery-only):
+Pré-visualizar split de transação:
 
 ```bash
 bash skills/phai/finance.sh tx split preview --transaction-id ID --payload split.json
 ```
 
-Aplicar split de transação (BigQuery-only):
+Aplicar split de transação:
 
 ```bash
 bash skills/phai/finance.sh tx split apply --transaction-id ID --payload split.json
 ```
 
-Consultar split aplicado (BigQuery-only):
+Consultar split aplicado:
 
 ```bash
 bash skills/phai/finance.sh tx split show --transaction-id ID
 ```
 
-Limpar split aplicado (BigQuery-only):
+Limpar split aplicado:
 
 ```bash
 bash skills/phai/finance.sh tx split clear --transaction-id ID
 ```
 
-Listar candidatos a split (BigQuery-only):
+Listar candidatos a split:
 
 ```bash
 bash skills/phai/finance.sh report split-candidates
 ```
 
-Listar preços por item (BigQuery-only):
+Listar preços por item:
 
 ```bash
 bash skills/phai/finance.sh report item-prices --query "item"
@@ -282,7 +281,7 @@ _v5.28.2 · felipe-mac · Pluggy sincronizado_
 - Trigger conversacional: quando o usuário disser algo como "Ford, como estamos com as categorizações?", "tem coisa pra categorizar?", "vamos categorizar?", ou "quero brincar de categorizar", executar `tx review-human --summary --json`. Responder com as contagens de sem categoria, sem descrição, sem estabelecimento e sem propósito; se houver pendências, perguntar se ele quer revisar algumas agora.
 - Se o usuário aceitar revisar, executar `tx review-human --kind all --limit 5 --json`, mostrar uma transação por vez em formato curto, e aguardar resposta.
 - **Trigger proativo no sync horário (anatomia das transações novas).** Após anunciar transações recém-chegadas, NÃO ficar em silêncio nem esperar o usuário pedir. Para cada transação nova retornada pelo `--json-summary`/`--notify-summary`, perguntar imediatamente: "**descrição humana**, **estabelecimento** (se diferente do raw) e **propósito** (se aplicável) da transação X?" — uma transação por vez. Quando o usuário responder em texto livre, mapear o conteúdo em `--description`, `--merchant-name`, `--purpose` e/ou `--category` e gravar via `tx review-human --transaction-id ID --... --json`. Use a anatomia para enriquecer o histórico — isso alimenta a replicação automática para próximas transações do mesmo estabelecimento. Se o usuário disser "pula", "depois" ou ignorar, registrar o estado e seguir adiante; voltar a perguntar somente se ele iniciar a conversa de novo.
-- **Escopo por owner (multi-usuário).** Quando a skill rodar para uma pessoa específica (Ford = Felipe, OpenClaw da Aline = Aline), sempre passar `--owner <nome>` em todas as queries de revisão e pendências: `tx review-human --summary --owner aline --json`, `tx review-human --kind all --limit 5 --owner aline --json`, etc. Isso garante que cada assistente só veja transações da sua pessoa, mesmo num dataset BigQuery compartilhado. Combine com `--account-id` quando o usuário pedir uma conta específica.
+- **Escopo por owner (multi-usuário).** Quando a skill rodar para uma pessoa específica (Ford = Felipe, OpenClaw da Aline = Aline), sempre passar `--owner <nome>` em todas as queries de revisão e pendências: `tx review-human --summary --owner aline --json`, `tx review-human --kind all --limit 5 --owner aline --json`, etc. Isso garante que cada assistente só veja transações da sua pessoa, mesmo num banco compartilhado. Combine com `--account-id` quando o usuário pedir uma conta específica.
 - Para revisão pelo WhatsApp, usar `tx review-human --kind all --limit N --json` para obter a fila e `tx review-human --transaction-id ... --json` para salvar em uma única chamada. O modo sem `--transaction-id` e sem `--json` é interativo e deve ser usado apenas em terminal local.
 - Ao receber resposta natural do usuário para uma pendência, preencher somente os campos informados ou inferíveis com segurança. Exemplos: "é Mercado Exemplo, compra de mercado" salva `merchant_name = Mercado Exemplo` e `description = Compra de mercado`; "muda pra educação material escolar" salva `category = educacao:material-escolar`; "pula" não salva nada e passa para a próxima.
 - Quando houver áudio, transcrever primeiro, estruturar em `description`, `merchant_name`, `purpose` e `category`, apresentar um resumo com botões/ações `[Correto] [Ajustar]`, e só persistir depois do `Correto`. Se o usuário escolher `Ajustar`, aceitar texto ou áudio adicional, recompor a proposta e confirmar de novo.
@@ -292,9 +291,8 @@ _v5.28.2 · felipe-mac · Pluggy sincronizado_
   2. `tx split preview` para validar estrutura e totais
   3. confirmação explícita do usuário antes de persistir
   4. `tx split apply` para gravar
-  5. `tx split show` para auditoria pós-gravação
+  5. `tx split show` para conferir o que foi gravado
   6. `report item-prices` quando o usuário pedir comparação de preço unitário
-- Se backend não for BigQuery (ou runtime sem suporte de split), responder limitação e não inventar saída.
 - Se a resposta estiver ambígua entre múltiplas pendências, pedir qual ID deve ser atualizado.
 - Nunca inventar categoria. Se a categoria não estiver clara, gravar só os campos humanos que o usuário informou.
 - Nunca codificar heurística pessoal de item/produto em código compartilhado; usar somente dados/rules privados no runtime.

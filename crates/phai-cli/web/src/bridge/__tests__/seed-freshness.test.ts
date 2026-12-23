@@ -125,14 +125,14 @@ describe("sweepStaleSeedStamps", () => {
 
 describe("shouldClearLocalWrites", () => {
 	it("does not clear queued writes when no previous identity was persisted", () => {
-		expect(shouldClearLocalWrites(null, "sqlite:local", 2)).toBe(false);
+		expect(shouldClearLocalWrites(null, "postgres:local", 2)).toBe(false);
 	});
 
 	it("clears queued writes when the persisted identity changes", () => {
-		expect(shouldClearLocalWrites("sqlite:old", "sqlite:new", 2)).toBe(true);
+		expect(shouldClearLocalWrites("postgres:old", "postgres:new", 2)).toBe(true);
 	});
 
 	it("keeps queued writes when the persisted identity matches", () => {
-		expect(shouldClearLocalWrites("sqlite:local", "sqlite:local", 2)).toBe(false);
+		expect(shouldClearLocalWrites("postgres:local", "postgres:local", 2)).toBe(false);
 	});
 });

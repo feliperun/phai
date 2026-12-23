@@ -183,7 +183,7 @@ describe("Incremental transaction seeding", () => {
 		store.commit(
 			events.bridgeIdentityChanged({
 				oldIdentity: "unknown",
-				newIdentity: "bigquery:test",
+				newIdentity: "postgres:test",
 			}),
 		);
 

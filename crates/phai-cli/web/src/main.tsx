@@ -151,8 +151,8 @@ const Root = () => {
   if (phase === 'loading') return <Loading stage="status" />
   if (phase === 'onboarding')
     // Full reload: reinitialise LiveStore/OPFS against the freshly activated
-    // BigQuery backend (the bridge identity changes local→bigquery, so sync
-    // reseeds from scratch). Bulletproof for a non-technical first run.
+    // database (the bridge identity changes, so sync reseeds from
+    // scratch). Bulletproof for a non-technical first run.
     return <Onboarding onActivated={() => window.location.reload()} />
   return <Ready />
 }

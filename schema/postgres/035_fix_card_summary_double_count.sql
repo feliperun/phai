@@ -1,9 +1,6 @@
--- Migration 035: fix v_card_summary double-counting (Postgres no-op).
--- Mirrors schema/sqlite/035_fix_card_summary_double_count.sql.
+-- Migration 035: reserved no-op.
 --
--- The double-counting issue only affects BigQuery (v_card_summary reads from
--- transactions directly). The Postgres card views already read from
--- v_transactions_reportable via migrations 029 and 033. This file exists for
--- cross-backend numbering parity.
+-- The card views already read from v_transactions_reportable via migrations
+-- 029 and 033. This file keeps the numbering contiguous.
 
 SELECT 1;

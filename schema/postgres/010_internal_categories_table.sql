@@ -1,6 +1,5 @@
 -- Migration 010: reference table for internal movement categories.
--- Mirrors schema/sqlite/010_internal_categories_table.sql. Views JOIN against
--- this table. To add a new internal category, just INSERT into this table --
+-- Views JOIN against this table. To add a new internal category, just INSERT into this table --
 -- no view recreation needed.
 
 CREATE TABLE IF NOT EXISTS internal_categories (

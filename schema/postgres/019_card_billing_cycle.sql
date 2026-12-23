@@ -1,6 +1,5 @@
 -- Migration 019: redefine v_card_summary to bucket by billing cycle, not calendar month.
--- Mirrors schema/sqlite/019_card_billing_cycle.sql using Postgres JSONB
--- extraction, to_char date bucketing, and native NUMERIC amounts.
+-- Uses JSONB extraction, to_char date bucketing, and native NUMERIC amounts.
 --
 -- A credit-card purchase on day D for an account with billing_closing_day = C
 -- belongs to the bill that CLOSES on the next C-th day after D:

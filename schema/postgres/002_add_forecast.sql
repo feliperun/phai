@@ -1,4 +1,4 @@
--- Mirrors schema/sqlite/002_add_forecast.sql. Amount is DOUBLE PRECISION
+-- Amount is DOUBLE PRECISION
 -- here and is hardened to exact NUMERIC in 006_harden.sql.
 
 CREATE TABLE IF NOT EXISTS forecast (

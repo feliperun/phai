@@ -1,5 +1,4 @@
 -- Migration 023: introduce `_revisar` as the canonical fallback category.
--- Mirrors schema/sqlite/023_revisar_fallback.sql.
 --
 -- 1. Inserts the `_revisar` category row (idempotent on re-run).
 -- 2. Re-routes existing fallback rows from `outros:geral` to `_revisar`.

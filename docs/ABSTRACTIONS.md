@@ -7,7 +7,7 @@ The domain models, traits, and conventions that shape phai. Read [ARCHITECTURE.m
 Two ideas drive every model in this repo:
 
 1. **Decimal precision is non-negotiable.** Money is `rust_decimal::Decimal` from the API boundary to the database row. Floats never touch an amount.
-2. **Every mutation is an event.** The dataset is a replayable log: raw events on one side, derived views on the other. You don't fix data by overwriting it — you append a correction and let the views resolve it.
+2. **Reports read views, not tables.** The bank's text stays as it arrived in `raw_description`; categories, labels and cash months are resolved by views on top of it.
 
 The full set of design principles is in [ARCHITECTURE.md §Design Principles](ARCHITECTURE.md#design-principles).
 
@@ -55,8 +55,8 @@ card_reportable_transactions(...)                                effective_trans
 uncategorized(limit)           count_uncategorized()             count_rows(table)
 item_prices(query, since)
 
-// audit & forecasting
-insert_audit_events(rows)      upsert_forecasts(rows)
+// forecasting
+upsert_forecasts(rows)
 
 // planning scenarios (ADR-0037)
 upsert_plan_scenarios(rows)    list_plan_scenarios(status)       get_plan_scenario(id)
@@ -72,9 +72,8 @@ validate_table_name(table)     // standalone fn — allowlist gate for any dynam
 
 1. **No string-interpolated values in SQL.** Every parameter is bound. The only dynamic identifier permitted is a table name, and it must pass `validate_table_name` (allowlist check).
 2. **Reports return decimals.** Rows for `daily_pulse`, `card_summary`, etc. carry `Decimal`, not `f64`, not strings-meant-as-decimals.
-3. **Every write op emits an `AuditEvent`.** The store does not magically log writes — callers do. Reviewing a write path means checking it inserts an event.
-4. **Idempotent upserts.** `upsert_*` methods are safe to re-run on identical input. The SQL uses `ON CONFLICT` semantics; never `INSERT` followed by application-level dedupe.
-5. **Migrations are append-only.** Numeric prefixes are monotonic. A migration that's been released is never edited — supersede with a new one. They live only in `schema/postgres/`.
+3. **Idempotent upserts.** `upsert_*` methods are safe to re-run on identical input. The SQL uses `ON CONFLICT` semantics; never `INSERT` followed by application-level dedupe.
+4. **Migrations are append-only.** Numeric prefixes are monotonic. A migration that's been released is never edited — supersede with a new one. They live only in `schema/postgres/`.
 
 ### Postgres backend and test harness
 
@@ -104,24 +103,6 @@ Key fields (non-exhaustive):
 | `classifier_trace` | `Option<String>` | Technical rule/enrichment trace; not shown in normal reports |
 | `context` | `Option<String>` | Deprecated compatibility column; use the explicit anatomy fields instead |
 | `metadata` | `Value` (JSON) | Aggregator-specific payload — Pluggy installment markers, MCC, original currency, etc. |
-
-### `AuditEvent`
-
-Append-only record of every mutation. Lives in the `audit_events` table.
-
-```rust
-pub struct AuditEvent {
-    pub id: Uuid,             // v7 — chronologically sortable
-    pub actor_id: String,     // who triggered the change (CLI actor, agent id, …)
-    pub action: String,       // e.g. "tx.categorize", "sync.pluggy", "split.apply"
-    pub entity: String,       // e.g. "transaction", "rule", "budget"
-    pub entity_id: String,    // the affected row's id
-    pub payload: Value,       // JSON snapshot of the change (before/after where relevant)
-    pub created_at: DateTime<Utc>,
-}
-```
-
-**Rule:** every public write method on `FinanceStore` is paired with an `insert_audit_events` call by the caller in the same logical operation. Tests assert on the audit row, not just on the mutated state.
 
 ### Idempotency
 
@@ -197,7 +178,7 @@ A single bank transaction can be split into N categorized lines (groceries → f
 - `TransactionSplitPayload` — the user's intent (target tx + list of (amount, category, context)).
 - Validation: line amounts sum to the parent transaction's signed amount, exactly, in `Decimal`.
 - Receipt-item analytics: optional `receipt_items` rows enable `report item-prices` (historical prices for a specific item across receipts).
-- `apply_transaction_split` (on `FinanceStore`) — writes the split rows + emits an audit event.
+- `apply_transaction_split` (on `FinanceStore`) — writes the split rows.
 - Views treat split children as the reportable rows when present; the parent is excluded.
 
 ### Backend support
@@ -233,15 +214,5 @@ idempotency keys (`scenario-{scenario_id}-{change_id}`, ADR-0022).
 - Linux: `~/.config/finance-os`
 - Overridable via `FINANCE_OS_CONFIG_DIR` / `FINANCE_OS_DATA_DIR`.
 
-`AppConfig` holds the actor id used in audit events and the required `database_url` for Postgres (or `PHAI_DATABASE_URL`, which overrides it); `phai auth setup --database-url <url>` writes it. A command run without a database URL says how to set it. Any place that displays or logs the configured URL masks its password. The planning sheet keeps its own Google credential, which is not a storage credential.
+`AppConfig` holds the actor id stamped on written rows and the required `database_url` for Postgres (or `PHAI_DATABASE_URL`, which overrides it); `phai auth setup --database-url <url>` writes it. A command run without a database URL says how to set it. Any place that displays or logs the configured URL masks its password. The planning sheet keeps its own Google credential, which is not a storage credential.
 
-## Audit Event Conventions
-
-Action names use `entity.verb`:
-
-- `tx.upsert`, `tx.categorize`, `tx.set-context`, `tx.split.apply`, `tx.split.clear`
-- `rule.upsert`, `account.upsert`, `forecast.upsert`, `budget.upsert`, `category.upsert`
-- Planning sheet writes use actor `planning-sheet` and actions `sheet_create`, `sheet_update`, `sheet_discard`, `sheet_card_plan`, `sheet_series_extend`, `sheet_series_end`
-- `sync.pluggy`, `import.legacy`
-
-When adding a new write op, choose a name that fits this grammar. Replay tools and analytics depend on it being predictable.

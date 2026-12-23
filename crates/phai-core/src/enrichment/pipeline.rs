@@ -426,25 +426,10 @@ fn extract_hour(metadata: &Value) -> Option<u32> {
     Some(parsed.hour())
 }
 
-/// Mark `enrichment_attempted_at` on a transaction. Thin wrapper around
-/// the store method so callers don't have to thread the actor_id /
-/// idempotency_key plumbing.
-pub async fn mark_attempted(
-    store: &dyn FinanceStore,
-    transaction_id: &str,
-    actor_id: &str,
-) -> Result<()> {
-    let idempotency_key = format!("enrich_attempted:{transaction_id}:{}", uuid::Uuid::now_v7());
-    store
-        .mark_enrichment_attempted(transaction_id, actor_id, &idempotency_key)
-        .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::enrichment::types::{AUTO_THRESHOLD, SUGGEST_THRESHOLD};
-    use crate::models::AuditEvent;
     use crate::models::{
         AccountRecord, AccountSnapshotRecord, BudgetStatusRow, CardClosedTransactionRow,
         CardSummaryRow, CashflowRow, CategoryBudgetRecord, CategoryRecord, DailyPulseItem,
@@ -611,9 +596,6 @@ mod tests {
             _items: &[ReceiptItemRecord],
         ) -> Result<()> {
             Ok(())
-        }
-        async fn insert_audit_events(&self, _: &[AuditEvent]) -> Result<usize> {
-            Ok(0)
         }
         async fn delete_transaction(&self, _: &str) -> Result<()> {
             Ok(())
@@ -843,12 +825,7 @@ mod tests {
         async fn replicable_anatomy_candidates(&self, _: usize) -> Result<Vec<TransactionRecord>> {
             Ok(vec![])
         }
-        async fn mark_enrichment_attempted(
-            &self,
-            transaction_id: &str,
-            _actor_id: &str,
-            _idempotency_key: &str,
-        ) -> Result<()> {
+        async fn mark_enrichment_attempted(&self, transaction_id: &str) -> Result<()> {
             self.mark_attempted_calls
                 .lock()
                 .unwrap()

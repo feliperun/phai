@@ -868,8 +868,8 @@
           </figure>
         </div>
         <p style="color: var(--muted); font-size: 0.78rem; margin-top: 1.25rem; text-align: center">
-          Ativação multi-device por convite criptografado · sincroniza via
-          BigQuery · o mesmo dado no terminal, no app e nos agentes.
+          Ativação multi-device por convite criptografado · um Postgres só ·
+          o mesmo dado no terminal, no app e nos agentes.
         </p>
       </div>
     </section>
@@ -879,7 +879,7 @@
       <div class="container">
         <h2>Como <em>funciona</em></h2>
         <p style="color: var(--muted); max-width: 560px; margin-bottom: 0.5rem">
-          Do banco ao relatório, em uma cadeia única e auditável. Cada passo é
+          Do banco ao relatório, em uma cadeia única. Cada passo é
           determinístico; nada de número que muda sozinho.
         </p>
         <div class="steps">
@@ -890,7 +890,7 @@
           </div>
           <div class="step">
             <div>
-              <strong>Normaliza e audita</strong><span>Tudo vira <span class="price-mono">rust_decimal</span> exato (zero ponto flutuante). Toda mutação grava um evento append-only — o dataset é um log replayável.</span>
+              <strong>Normaliza</strong><span>Tudo vira <span class="price-mono">rust_decimal</span> exato (zero ponto flutuante). O texto original do banco fica guardado como chegou.</span>
             </div>
           </div>
           <div class="step">
@@ -1120,7 +1120,7 @@
           <a class="cta pu" href="https://phai.run">phai.run →</a>
         </div>
         <p style="color: var(--muted); font-size: 0.8rem; margin-top: 2rem">
-          App web · multi-device · OpenClaw · Rust · SQLite · BigQuery
+          App web · multi-device · OpenClaw · Rust · Postgres
         </p>
       </div>
     </section>

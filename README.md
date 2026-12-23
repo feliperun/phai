@@ -150,7 +150,7 @@ The headline: cash balance, income vs expenses vs net for the selected month, an
 
 **Planning** — forecasts and scenario items appear as inline rows in the sheet. Add, edit, or remove entries directly; sort and filter by amount, category, or origin. Named what-if scenarios (ADR-0037) layer deltas over the live baseline and render as teal slices on the chart; promote a scenario to apply its changes to the real plan.
 
-Everything runs client-side on [LiveStore](https://livestore.dev) seeded from the local bridge; writes flush back through the binary with a full audit trail. No Node on your machine — the web app is embedded in the binary at build time ([ADR-0001](docs/adr/0001-single-binary-rust-cli.md)).
+Everything runs client-side on [LiveStore](https://livestore.dev) seeded from the local bridge; writes flush back through the binary. No Node on your machine — the web app is embedded in the binary at build time ([ADR-0001](docs/adr/0001-single-binary-rust-cli.md)).
 
 ## Why phai
 
@@ -161,7 +161,6 @@ Everything runs client-side on [LiveStore](https://livestore.dev) seeded from th
 - 📊 **Reports built for humans** — readable in 80 columns, grouped by category, `--raw` for agents that want JSON.
 - 💰 **Budgeting & forecasting** — category budgets with alerts, installment chain tracking, forecast vs actual.
 - 🧾 **Transaction splits** — split a single bank transaction into multiple categorized lines (groceries → food + cleaning + pets).
-- 📜 **Audit trail** — append-only event log on every write. Every change is replayable.
 - 🎯 **Decimal precision** — `rust_decimal` end-to-end. No floating-point lies on amounts.
 - ⬆️ **Self-updating** — single-binary install, atomic in-place upgrade on every release.
 
@@ -200,8 +199,8 @@ phai admin relabel           Name past transactions without a description from t
 phai sync pluggy             Sync transactions from Pluggy
 phai report <subcommand>     See "Reports" above
 phai serve                   Start the web app — the interactive surface for review and forecasts
-phai serve install           Run the web app at login (launchd, port 4317) + a native desktop app (Phai.app) in ~/Applications (--system: root daemon on port 80 via one admin-auth prompt)
-phai serve uninstall         Remove the launchd agent and the launcher app (--system: remove the root daemon)
+phai serve install           Run the web app at login (launchd, port 4317) + a native desktop app (Phai.app) in ~/Applications
+phai serve uninstall         Remove the launchd agent and the launcher app
 phai mcp                     Serve read-only reports as MCP tools over stdio (Claude, IDEs, agents)
 phai tx upsert-manual        Add a manual transaction
 phai tx categorize           Assign category to a transaction

@@ -1,6 +1,5 @@
--- Mirrors schema/sqlite/004_create_reporting_views.sql. Date bucketing uses
--- to_char instead of strftime, and amounts are cast to NUMERIC for exact
--- rounding in Postgres.
+-- Reporting views. Date bucketing uses to_char, and amounts are cast to
+-- NUMERIC for exact rounding.
 
 CREATE OR REPLACE VIEW v_monthly_spend AS
 SELECT

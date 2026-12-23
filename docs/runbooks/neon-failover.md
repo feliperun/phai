@@ -27,8 +27,8 @@ Both variables come from the unit environment, never from `.env.local`.
 **The push guard.** Before each push, `phai-neon-push` refuses with a non-zero exit (code 2)
 when the source and destination are the same database, including the same server and database
 reached through different URL credentials or query parameters, so a misconfigured push cannot
-overwrite the primary. It then compares the newest write on each side (the latest
-`audit_log.event_timestamp`, `transactions.updated_at` and `forecast.updated_at`).
+overwrite the primary. An empty source is refused the same way. It then compares the newest
+write on each side (the latest `updated_at` or `created_at` of any table).
 If Neon holds a newer write, the installs have been writing to Neon, and a push would erase
 those writes. The script then refuses with exit code 3, and the failure alert fires every hour
 until the failback below is done.
@@ -91,7 +91,7 @@ restored state to Neon.
    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO phai_app;
    ```
 
-3. Check that both sides agree: the same row counts for `transactions`, `audit_log`,
+3. Check that both sides agree: the same row counts for `transactions`, `rules`,
    `account_snapshots` and `forecast`, and the same newest write (the guard's query in
    `phai-neon-push`).
 4. Point every install's `database_url` back at the household server, start the writers.

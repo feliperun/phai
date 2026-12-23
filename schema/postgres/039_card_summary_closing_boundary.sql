@@ -1,6 +1,5 @@
 -- Migration 039: converge v_card_summary's cycle boundary with cash_month.
--- Mirrors schema/sqlite/039_card_summary_closing_boundary.sql. Postgres uses
--- JSONB extraction, to_char month bucketing, and native NUMERIC amounts.
+-- Postgres uses JSONB extraction, to_char month bucketing, and native NUMERIC amounts.
 --
 -- v_card_summary used `day <= closing_day → current cycle`, but the canonical
 -- cash_month (migration 037) uses `day < closing_day → current cycle` (a

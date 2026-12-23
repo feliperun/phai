@@ -1,5 +1,5 @@
--- Initial Postgres schema. Mirrors schema/sqlite/001_initial.sql using native
--- Postgres types: JSONB for metadata, TIMESTAMPTZ for audit timestamps,
+-- Initial Postgres schema. Native types: JSONB for
+-- metadata, TIMESTAMPTZ for row timestamps,
 -- DATE for calendar fields, and DOUBLE PRECISION for amounts (hardened to
 -- exact NUMERIC in 006_harden.sql).
 

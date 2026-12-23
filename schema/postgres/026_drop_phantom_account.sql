@@ -1,5 +1,4 @@
 -- Migration 026: delete the phantom empty-id row in `accounts`.
--- Mirrors schema/sqlite/026_drop_phantom_account.sql.
 --
 -- The legacy CSV importer used to emit a registry entry with account_id = ''
 -- whenever the source CSV had a blank-id line, and the bundle then upserted

@@ -1,12 +1,12 @@
 -- Migration 042: drop Pluggy's projected installment when its posted bill line
--- exists. Mirrors schema/sqlite/042_reportable_installment_posted_dedup.sql.
+-- exists.
 --
 -- Pluggy emits each card installment twice: a projected row created at purchase
 -- time (no `billId`) and, once the bill closes, the posted bill line (`billId`
 -- set, dated at the bill's post date). The posted line wins because its date is
--- the bill it actually landed in. This migration mirrors the SQLite
--- v_transactions_reportable anti-join using native Postgres JSONB extraction,
--- DATE arithmetic, and normalised raw_description matching within 40 days.
+-- the bill it actually landed in. The
+-- v_transactions_reportable anti-join matches the normalised raw_description
+-- within 40 days.
 --
 -- Postgres note: v_transactions_reportable, v_transactions_cashbasis and
 -- v_card_open_now are computed directly from `transactions` (with the effective

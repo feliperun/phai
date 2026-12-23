@@ -1,5 +1,4 @@
 -- Migration 028: rewrite views to use amount_cents for exact decimal math.
--- Mirrors schema/sqlite/028_amount_cents_views.sql.
 --
 -- ADR-0003 requires decimal-precise aggregation. The integer `amount_cents`
 -- column from migration 027 lets every aggregation SUM exact integer cents
@@ -23,8 +22,7 @@
 -- - v_card_open_now is inlined from base tables rather than selecting from
 --   v_card_summary, so migrations 012/014/019/020 that drop and recreate the
 --   summary view remain replayable on repeated migrate runs.
--- - Output column names match the SQLite views; amounts stay native NUMERIC
---   as in the other Postgres reporting views.
+-- - Amounts stay native NUMERIC as in the other reporting views.
 
 -- Tear down in dependency order (leaf views first).
 DROP VIEW IF EXISTS v_card_open_now;

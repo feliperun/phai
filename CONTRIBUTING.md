@@ -5,7 +5,7 @@ Thank you for your interest in contributing!
 ## Prerequisites
 
 - Rust 1.90+ (`rustup update stable`)
-- SQLite 3.x (for local backend tests)
+- PostgreSQL 17 binaries (tests start a throwaway cluster; set `PHAI_TEST_PG_BIN` to their directory)
 
 ## Getting Started
 
@@ -42,12 +42,11 @@ Use Conventional Commits so Release Please can infer the next version and change
 - Use `anyhow::Result` with `.context()` for error propagation — no `.unwrap()` in production code
 - All monetary amounts use `rust_decimal::Decimal` — never `f64`
 - SQL parameters must be bound, never interpolated (except table identifiers validated against an allowlist)
-- Every write operation must emit an `AuditEvent`
 - New migrations must be idempotent (safe to re-run)
 
 ## Testing
 
-End-to-end tests run against the SQLite (local) backend using temporary directories:
+End-to-end tests start a throwaway Postgres cluster in a temporary directory:
 
 ```bash
 cargo test --package phai-cli
@@ -57,5 +56,5 @@ cargo test --package phai-cli
 
 Please include:
 - Your Rust version (`rustc --version`)
-- The backend you are using (local or bigquery)
+- Your PostgreSQL version
 - Steps to reproduce
